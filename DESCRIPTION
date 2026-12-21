@@ -1,0 +1,30 @@
+Package: seuratMilkGUI
+Type: Package
+Title: Interactive GUI for Seurat and MILK Single-Cell Analysis
+Version: 0.1.0
+Authors@R: person("asaieikiq3-svg", role = c("aut", "cre"), email = "noreply@example.com")
+Description: A Shiny application that wraps Seurat so that quality control,
+    clustering, feature plots and marker exploration can be done without
+    editing code. Optionally runs MILK (yachielab/milk) on PCA embeddings
+    and maps its hierarchical groups back onto the Seurat object.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Depends: R (>= 4.1)
+Imports:
+    shiny (>= 1.7.0),
+    Seurat (>= 4.3.0),
+    SeuratObject,
+    ggplot2,
+    patchwork,
+    DT,
+    jsonlite,
+    Matrix,
+    igraph,
+    methods,
+    stats,
+    utils,
+    tools,
+    grDevices
+Suggests:
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3

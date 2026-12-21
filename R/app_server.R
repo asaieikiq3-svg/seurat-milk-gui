@@ -1,0 +1,753 @@
+metric_keys <- c(nFeature_RNA = "nFeature", nCount_RNA = "nCount", percent.mt = "pmt")
+
+discrete_columns <- function(obj) {
+  m <- obj[[]]
+  keep <- vapply(m, function(x) {
+    (is.factor(x) || is.character(x) || is.logical(x)) && length(unique(x)) <= 300
+  }, logical(1))
+  names(m)[keep]
+}
+
+notify_error <- function(e) {
+  showNotification(conditionMessage(e), type = "error", duration = 15)
+  NULL
+}
+
+app_server <- function(input, output, session) {
+  rv <- reactiveValues(
+    raw = NULL, obj = NULL, th = NULL, script = character(0),
+    milk = NULL, milk_cmd = milk_find_command(check_julia = FALSE),
+    markers = NULL, annot = NULL, gene_sets = load_gene_sets(), missing = character(0),
+    load_msg = NULL
+  )
+
+  add_script <- function(title, lines) {
+    rv$script <- c(rv$script, "", paste("##", title), lines)
+  }
+
+  # --- 1. Load ----------------------------------------------------------------
+  observeEvent(input$load_btn, {
+    withProgress(message = "読み込み中...", value = 0.2, {
+      res <- tryCatch({
+        mode <- input$load_mode
+        if (mode == "upload") {
+          f <- input$tenx_files
+          validate_files <- !is.null(f) && nrow(f) > 0
+          if (!validate_files) stop("ファイルが選択されていません。")
+          groups <- group_10x_files(f$name, f$datapath)
+          code_groups <- group_10x_files(f$name, f$name)
+          obj <- load_samples(groups, min_cells = input$min_cells, min_features = input$min_features)
+        } else if (mode == "dir") {
+          path <- trimws(input$tenx_dir)
+          groups <- scan_10x_dir(path)
+          code_groups <- groups
+          obj <- load_samples(groups, min_cells = input$min_cells, min_features = input$min_features)
+        } else {
+          path <- if (!is.null(input$rds_file)) input$rds_file$datapath else trimws(input$rds_path)
+          if (!nzchar(path)) stop(".rds ファイルが指定されていません。")
+          obj <- load_samples(rds = path)
+          code_groups <- NULL
+        }
+        incProgress(0.6)
+        if (!"percent.mt" %in% colnames(obj[[]])) obj <- add_qc_metrics(obj)
+        if (is.null(obj@misc$mt_pattern)) obj@misc$mt_pattern <- detect_mt_pattern(rownames(obj))
+        rv$raw <- obj
+        rv$th <- full_range_thresholds(obj[[]])
+        rv$milk <- NULL
+        rv$markers <- NULL
+        rv$annot <- NULL
+        st <- object_status(obj)
+        processed <- st$has_umap && st$has_clusters
+        rv$obj <- if (processed) obj else NULL
+
+        rv$script <- c("library(Seurat)", "library(seuratMilkGUI)  # read_10x_files / milk_* を使う場合")
+        if (is.null(code_groups)) {
+          add_script("読み込み", sprintf('obj <- readRDS("%s")', if (!is.null(input$rds_file)) input$rds_file$name else path))
+        } else {
+          lines <- unlist(lapply(names(code_groups), function(s) {
+            g <- code_groups[[s]]
+            sprintf('obj_%s <- CreateSeuratObject(read_10x_files("%s", "%s", "%s"), project = "%s", min.cells = %d, min.features = %d); obj_%s$sample <- "%s"',
+                    make.names(s), g$matrix, g$features, g$barcodes, s, as.integer(input$min_cells),
+                    as.integer(input$min_features), make.names(s), s)
+          }))
+          objs <- paste0("obj_", make.names(names(code_groups)))
+          lines <- c(lines, if (length(objs) == 1) sprintf("obj <- %s", objs) else
+            sprintf('obj <- merge(%s, c(%s), add.cell.ids = c(%s))', objs[1], paste(objs[-1], collapse = ", "),
+                    paste0('"', names(code_groups), '"', collapse = ", ")))
+          add_script("読み込み", lines)
+        }
+        rv$load_msg <- sprintf("%d 細胞 × %d 遺伝子、サンプル: %s%s",
+                               st$n_cells, st$n_genes, paste(st$samples, collapse = ", "),
+                               if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜6 に進めます。" else
+                                 "\n次に「2. QC」で閾値を決めてください。")
+        if (!processed) updateNavbarPage(session, "main_tabs", "qc")
+        TRUE
+      }, error = notify_error)
+    })
+  })
+
+  output$load_status <- renderUI({
+    if (is.null(rv$load_msg)) return(div(class = "step-help", "データを選んで「読み込む」を押してください。"))
+    div(class = "status-box", rv$load_msg)
+  })
+
+  output$load_samples_table <- renderTable({
+    req(rv$raw)
+    m <- rv$raw[[]]
+    data.frame(サンプル = names(table(m$sample)), 細胞数 = as.integer(table(m$sample)),
+               遺伝子数の中央値 = as.integer(tapply(m$nFeature_RNA, m$sample, stats::median)),
+               UMI数の中央値 = as.integer(tapply(m$nCount_RNA, m$sample, stats::median)),
+               check.names = FALSE)
+  })
+
+  # --- 2. QC ----------------------------------------------------------------
+  observeEvent(rv$raw, {
+    s <- sort(unique(as.character(rv$raw$sample)))
+    updateSelectInput(session, "qc_sample", choices = s, selected = s[1])
+    updateCheckboxInput(session, "qc_common", value = length(s) == 1 || isTRUE(input$qc_common))
+    push_thresholds(s[1])
+  })
+
+  current_sample <- reactive({
+    req(rv$th)
+    s <- input$qc_sample
+    if (is.null(s) || !s %in% rv$th$sample) rv$th$sample[1] else s
+  })
+
+  push_thresholds <- function(sample) {
+    th <- isolate(rv$th)
+    if (is.null(th)) return()
+    row <- th[th$sample == sample, , drop = FALSE]
+    if (nrow(row) == 0) row <- th[1, , drop = FALSE]
+    for (m in names(metric_keys)) {
+      k <- metric_keys[[m]]
+      updateNumericInput(session, paste0("th_", k, "_min"), value = row[[paste0(m, "_min")]])
+      updateNumericInput(session, paste0("th_", k, "_max"), value = row[[paste0(m, "_max")]])
+    }
+  }
+
+  observeEvent(input$qc_sample, push_thresholds(input$qc_sample), ignoreInit = TRUE)
+
+  threshold_inputs <- reactive({
+    vals <- lapply(names(metric_keys), function(m) {
+      k <- metric_keys[[m]]
+      c(input[[paste0("th_", k, "_min")]], input[[paste0("th_", k, "_max")]])
+    })
+    stats::setNames(vals, names(metric_keys))
+  })
+
+  observeEvent(threshold_inputs(), {
+    req(rv$th)
+    vals <- threshold_inputs()
+    if (any(vapply(vals, function(v) length(v) != 2 || anyNA(v), logical(1)))) return()
+    th <- rv$th
+    rows <- if (isTRUE(input$qc_common)) seq_len(nrow(th)) else which(th$sample == current_sample())
+    for (m in names(vals)) {
+      th[rows, paste0(m, "_min")] <- vals[[m]][1]
+      th[rows, paste0(m, "_max")] <- vals[[m]][2]
+    }
+    if (!identical(th, rv$th)) rv$th <- th
+  }, ignoreInit = TRUE)
+
+  for (m in names(metric_keys)) local({
+    metric <- m
+    k <- metric_keys[[m]]
+    observeEvent(input[[paste0("brush_", k)]], {
+      b <- input[[paste0("brush_", k)]]
+      digits <- if (metric == "percent.mt") 1 else 0
+      updateNumericInput(session, paste0("th_", k, "_min"), value = round(max(0, b$xmin), digits))
+      updateNumericInput(session, paste0("th_", k, "_max"), value = round(b$xmax, digits))
+    })
+  })
+
+  observeEvent(input$qc_suggest, {
+    req(rv$raw)
+    meta <- rv$raw[[]]
+    if (isTRUE(input$qc_common)) {
+      sug <- suggest_thresholds(meta, n_mad = input$qc_nmad, sample_col = "__none__")
+      th <- rv$th
+      for (col in setdiff(names(th), "sample")) th[[col]] <- sug[[col]][1]
+    } else {
+      th <- suggest_thresholds(meta, n_mad = input$qc_nmad)
+    }
+    rv$th <- th
+    push_thresholds(current_sample())
+  })
+
+  observeEvent(input$qc_reset, {
+    req(rv$raw)
+    rv$th <- full_range_thresholds(rv$raw[[]])
+    push_thresholds(current_sample())
+  })
+
+  qc_meta_view <- reactive({
+    req(rv$raw)
+    m <- rv$raw[[]]
+    if (isTRUE(input$qc_common)) m else m[m$sample == current_sample(), , drop = FALSE]
+  })
+
+  qc_row <- reactive({
+    req(rv$th)
+    rv$th[rv$th$sample == current_sample(), , drop = FALSE]
+  })
+
+  for (m in names(metric_keys)) local({
+    metric <- m
+    output[[paste0("qc_hist_", metric_keys[[m]])]] <- renderPlot({
+      row <- qc_row()
+      qc_histogram(qc_meta_view(), metric, row[[paste0(metric, "_min")]], row[[paste0(metric, "_max")]])
+    })
+  })
+
+  output$qc_scatter <- renderPlot({
+    m <- qc_meta_view()
+    qc_scatter(m, qc_pass(m, rv$th))
+  })
+
+  output$qc_table <- renderTable({
+    req(rv$raw, rv$th)
+    tab <- qc_summary(rv$raw[[]], rv$th)
+    names(tab) <- c("サンプル", "QC前", "QC後", "除外 %")
+    tab
+  })
+
+  output$qc_info <- renderUI({
+    if (is.null(rv$raw)) return(div(class = "warn-box", "先に「1. 読み込み」でデータを読み込んでください。"))
+    tab <- qc_summary(rv$raw[[]], rv$th)
+    div(class = "status-box", sprintf("残る細胞: %d / %d (%.1f%% 除外)",
+                                      sum(tab$after), sum(tab$before),
+                                      100 * (1 - sum(tab$after) / sum(tab$before))))
+  })
+
+  observeEvent(input$qc_apply, {
+    req(rv$raw, rv$th)
+    tryCatch({
+      rv$obj <- apply_qc(rv$raw, rv$th)
+      rv$milk <- NULL
+      rv$markers <- NULL
+      add_script("QC", qc_code(rv$th, rv$raw@misc$mt_pattern))
+      showNotification(sprintf("QC後: %d 細胞", ncol(rv$obj)), type = "message")
+      updateNavbarPage(session, "main_tabs", "analysis")
+    }, error = notify_error)
+  })
+
+  # --- 3. Analysis ----------------------------------------------------------
+  run_with_progress <- function(msg, n, expr_fun) {
+    withProgress(message = msg, value = 0, {
+      expr_fun(function(label) incProgress(1 / n, detail = label))
+    })
+  }
+
+  observeEvent(input$pl_run, {
+    obj <- rv$obj
+    if (is.null(obj)) {
+      req(rv$raw)
+      showNotification("QCが未確定のため、全細胞で解析します。", type = "warning")
+      obj <- rv$raw
+    }
+    tryCatch({
+      res <- run_with_progress("解析中...", 7, function(p) {
+        run_pipeline(obj, method = input$pl_method, nfeatures = input$pl_nfeatures,
+                     dims = input$pl_dims, resolution = input$pl_res, progress = p)
+      })
+      rv$obj <- res
+      rv$milk <- NULL
+      rv$markers <- NULL
+      add_script("正規化〜UMAP", pipeline_code(input$pl_method, input$pl_nfeatures, input$pl_dims, input$pl_res))
+    }, error = notify_error)
+  })
+
+  observeEvent(input$pl_recluster, {
+    req(rv$obj)
+    tryCatch({
+      prev_dims <- rv$obj@misc$pipeline$dims
+      redo_umap <- is.null(prev_dims) || prev_dims != input$pl_dims || !"umap" %in% names(rv$obj@reductions)
+      res <- run_with_progress("再クラスタリング中...", 3, function(p) {
+        recluster(rv$obj, dims = input$pl_dims, resolution = input$pl_res, umap = redo_umap, progress = p)
+      })
+      res@misc$pipeline$dims <- input$pl_dims
+      res@misc$pipeline$resolution <- input$pl_res
+      rv$obj <- res
+      rv$markers <- NULL
+      lines <- recluster_code(input$pl_dims, input$pl_res)
+      add_script("再クラスタリング", if (redo_umap) lines else lines[1:2])
+    }, error = notify_error)
+  })
+
+  output$pl_status <- renderUI({
+    obj <- rv$obj
+    if (is.null(obj)) return(div(class = "warn-box", "QCを確定してから「解析を実行」を押してください。"))
+    n_cl <- if ("seurat_clusters" %in% colnames(obj[[]])) length(unique(obj$seurat_clusters)) else NA
+    div(class = "status-box", sprintf("%d 細胞、クラスタ数: %s", ncol(obj), ifelse(is.na(n_cl), "未実行", n_cl)))
+  })
+
+  # keep selectors in sync with the current object
+  observeEvent(rv$obj, {
+    obj <- rv$obj
+    if (is.null(obj)) return()
+    cols <- discrete_columns(obj)
+    def <- if ("seurat_clusters" %in% cols) "seurat_clusters" else cols[1]
+    clusters_new <- "seurat_clusters" %in% cols && !"seurat_clusters" %in% isolate(rv$prev_cols)
+    rv$prev_cols <- cols
+    keep_sel <- function(id, default) {
+      cur <- isolate(input[[id]])
+      if (!clusters_new && !is.null(cur) && cur %in% cols) cur else default
+    }
+    for (id in c("pl_group_by", "gv_group_by", "mk_group_by")) {
+      updateSelectInput(session, id, choices = cols, selected = keep_sel(id, def))
+    }
+    for (id in c("pl_split_by", "gv_split_by")) {
+      cur <- isolate(input[[id]])
+      updateSelectInput(session, id, choices = c("なし" = "", cols),
+                        selected = if (!is.null(cur) && cur %in% cols) cur else "")
+    }
+    reds <- rev(names(obj@reductions))
+    updateSelectInput(session, "gv_reduction", choices = reds,
+                      selected = if ("umap" %in% reds) "umap" else reds[1])
+    genes <- rownames(obj)
+    sel <- intersect(isolate(input$gv_genes), genes)
+    updateSelectizeInput(session, "gv_genes", choices = genes, selected = sel, server = TRUE)
+    updateSelectizeInput(session, "milk_tree_gene", choices = genes, server = TRUE)
+    if (!is.null(obj@misc$pipeline$dims)) updateNumericInput(session, "milk_dims", value = obj@misc$pipeline$dims)
+  })
+
+  output$pl_umap <- renderPlot({
+    obj <- rv$obj
+    req(obj, "umap" %in% names(obj@reductions), input$pl_group_by %in% colnames(obj[[]]))
+    cluster_plot(obj, group_by = input$pl_group_by, split_by = input$pl_split_by)
+  })
+
+  output$pl_elbow <- renderPlot({
+    obj <- rv$obj
+    req(obj, "pca" %in% names(obj@reductions))
+    Seurat::ElbowPlot(obj, ndims = ncol(SeuratObject::Embeddings(obj, "pca"))) +
+      ggplot2::labs(title = "Elbow plot") + ggplot2::theme_bw()
+  })
+
+  # --- 4. MILK --------------------------------------------------------------
+  observeEvent(input$milk_detect, {
+    rv$milk_cmd <- tryCatch(
+      milk_find_command(path = trimws(input$milk_path), julia = input$milk_is_julia, check_julia = TRUE),
+      error = notify_error)
+  })
+
+  output$milk_cmd_status <- renderUI({
+    cmd <- rv$milk_cmd
+    if (is.null(cmd)) {
+      div(class = "warn-box", "MILKが見つかりません。READMEの手順でインストールし、パスを指定してください。既存のMILK出力の読み込みは可能です。")
+    } else {
+      div(class = "status-box", paste("MILK:", cmd$label))
+    }
+  })
+
+  observeEvent(input$milk_run, {
+    obj <- rv$obj
+    if (is.null(obj) || !"pca" %in% names(obj@reductions)) {
+      showNotification("先に「3. 解析」でPCAまで実行してください。", type = "error")
+      return()
+    }
+    cmd <- rv$milk_cmd
+    if (!is.null(input$milk_path) && nzchar(trimws(input$milk_path))) {
+      cmd <- tryCatch(milk_find_command(trimws(input$milk_path), julia = input$milk_is_julia), error = notify_error)
+    }
+    if (is.null(cmd)) {
+      showNotification("MILKの実行ファイルが見つかりません。", type = "error")
+      return()
+    }
+    withProgress(message = "MILKを実行中...", detail = "細胞数によっては数分以上かかります", value = 0.3, {
+      tryCatch({
+        wd <- trimws(input$milk_workdir)
+        dir.create(wd, recursive = TRUE, showWarnings = FALSE)
+        inp <- file.path(wd, "milk_input.csv")
+        out <- file.path(wd, "milk.out")
+        milk_write_input(obj, inp, dims = input$milk_dims)
+        incProgress(0.1)
+        milk_run(cmd, inp, out, percentile = input$milk_percentile, metric = input$milk_metric,
+                 linkage = input$milk_linkage, threads = input$milk_threads)
+        incProgress(0.5)
+        rv$milk <- milk_read(out)
+        rv$milk_params <- list(dims = input$milk_dims, percentile = input$milk_percentile,
+                               metric = input$milk_metric, linkage = input$milk_linkage)
+        showNotification("MILKが完了しました。", type = "message")
+      }, error = notify_error)
+    })
+  })
+
+  observeEvent(input$milk_load, {
+    tryCatch({
+      rv$milk <- milk_read(trimws(input$milk_load_dir))
+      rv$milk_params <- NULL
+    }, error = notify_error)
+  })
+
+  milk_levels <- reactive({
+    req(rv$milk)
+    milk_level_table(rv$milk)
+  })
+
+  output$milk_status <- renderUI({
+    if (is.null(rv$milk)) return(div(class = "step-help", "MILKを実行するか、既存の出力を読み込んでください。"))
+    obj <- rv$obj
+    v <- rv$milk$vertices
+    n_leaf <- sum(v$iteration == 0)
+    overlap <- if (!is.null(obj)) sum(colnames(obj) %in% v$node_id) else NA
+    msg <- sprintf("MILKの木: 細胞 %d、反復 %d 回", n_leaf, max(v$iteration))
+    if (!is.na(overlap) && overlap < ncol(obj)) {
+      msg <- paste0(msg, sprintf("\n注意: 現在のデータ %d 細胞のうち、木に含まれるのは %d 細胞です。", ncol(obj), overlap))
+    }
+    div(class = "status-box", msg)
+  })
+
+  output$milk_level_ui <- renderUI({
+    tab <- milk_levels()
+    default <- tab$iteration[which.min(abs(tab$n_groups - 20))]
+    sliderInput("milk_level", "木を切る反復 (大きいほどグループが少ない)",
+                min = min(tab$iteration), max = max(tab$iteration), value = default, step = 1, width = "100%")
+  })
+
+  milk_groups <- reactive({
+    req(rv$milk, rv$obj, input$milk_level)
+    milk_assign(rv$milk, colnames(rv$obj), input$milk_level)
+  })
+
+  output$milk_umap <- renderPlot({
+    obj <- rv$obj
+    req(obj, "umap" %in% names(obj@reductions))
+    g <- milk_groups()
+    n <- length(unique(stats::na.omit(g)))
+    obj$milk_tmp <- factor(g)
+    p <- Seurat::DimPlot(obj, group.by = "milk_tmp", label = n <= 40, repel = TRUE,
+                         raster = ncol(obj) > 1e5) +
+      ggplot2::labs(title = sprintf("MILK level %d: %d groups", input$milk_level, n)) + clean_theme()
+    if (n > 30) p <- p + Seurat::NoLegend()
+    p
+  })
+
+  output$milk_tree <- renderPlot({
+    req(rv$milk, rv$obj, input$milk_level)
+    obj <- rv$obj
+    cells <- colnames(obj)
+    tryCatch({
+      if (input$milk_tree_color == "gene") {
+        req(input$milk_tree_gene)
+        vals <- stats::setNames(Seurat::FetchData(obj, input$milk_tree_gene)[, 1], cells)
+        milk_tree_plot(rv$milk, cells, input$milk_level, values = vals, value_name = input$milk_tree_gene)
+      } else if (input$milk_tree_color == "cluster" && "seurat_clusters" %in% colnames(obj[[]])) {
+        milk_tree_plot(rv$milk, cells, input$milk_level,
+                       labels = stats::setNames(as.character(obj$seurat_clusters), cells))
+      } else {
+        milk_tree_plot(rv$milk, cells, input$milk_level)
+      }
+    }, error = function(e) {
+      ggplot2::ggplot() + ggplot2::annotate("text", x = 0, y = 0, label = conditionMessage(e)) + ggplot2::theme_void()
+    })
+  })
+
+  output$milk_levels <- renderTable({
+    tab <- milk_levels()
+    names(tab) <- c("反復", "グループ数", "距離の閾値")
+    tab
+  }, digits = 3)
+
+  observeEvent(input$milk_save_meta, {
+    req(rv$obj, rv$milk, input$milk_level)
+    obj <- rv$obj
+    g <- milk_groups()
+    obj$milk_group <- g
+    obj[[paste0("milk_L", input$milk_level)]] <- g
+    rv$obj <- obj
+    p <- rv$milk_params
+    add_script("MILK", if (is.null(p)) {
+      c('milk <- seuratMilkGUI::milk_read("<MILK出力フォルダ>")',
+        sprintf("obj$milk_group <- seuratMilkGUI::milk_assign(milk, colnames(obj), level = %d)", as.integer(input$milk_level)))
+    } else {
+      milk_code(p$dims, p$percentile, p$metric, p$linkage, input$milk_level)
+    })
+    showNotification(sprintf("milk_group と milk_L%d を保存しました。", input$milk_level), type = "message")
+  })
+
+  # --- 5. Gene visualisation ------------------------------------------------
+  add_genes <- function(genes, replace = FALSE) {
+    req(rv$obj)
+    m <- match_genes(genes, rownames(rv$obj))
+    rv$missing <- m$missing
+    sel <- if (replace) m$found else union(input$gv_genes, m$found)
+    updateSelectizeInput(session, "gv_genes", choices = rownames(rv$obj), selected = sel, server = TRUE)
+  }
+
+  observeEvent(input$gv_paste_add, {
+    add_genes(parse_gene_input(input$gv_paste))
+    updateTextAreaInput(session, "gv_paste", value = "")
+  })
+
+  observeEvent(input$gv_clear, {
+    req(rv$obj)
+    rv$missing <- character(0)
+    updateSelectizeInput(session, "gv_genes", choices = rownames(rv$obj), selected = character(0), server = TRUE)
+  })
+
+  output$gv_missing <- renderUI({
+    if (length(rv$missing) == 0) return(NULL)
+    div(class = "warn-box", paste("見つからない遺伝子:", paste(rv$missing, collapse = ", ")))
+  })
+
+  observe({
+    sets <- rv$gene_sets
+    updateSelectInput(session, "gv_set", choices = names(sets), selected = isolate(input$gv_set))
+  })
+
+  observeEvent(input$gv_set_load, {
+    req(input$gv_set, rv$gene_sets[[input$gv_set]])
+    add_genes(rv$gene_sets[[input$gv_set]], replace = TRUE)
+  })
+
+  observeEvent(input$gv_set_save, {
+    name <- trimws(input$gv_set_name)
+    if (!nzchar(name) || length(input$gv_genes) == 0) {
+      showNotification("セット名と遺伝子を指定してください。", type = "warning")
+      return()
+    }
+    sets <- rv$gene_sets
+    sets[[name]] <- input$gv_genes
+    rv$gene_sets <- sets
+    tryCatch(save_gene_sets(sets), error = notify_error)
+    updateSelectInput(session, "gv_set", choices = names(sets), selected = name)
+    updateTextInput(session, "gv_set_name", value = "")
+    showNotification(sprintf("遺伝子セット「%s」を保存しました。", name), type = "message")
+  })
+
+  observeEvent(input$gv_set_delete, {
+    req(input$gv_set)
+    sets <- rv$gene_sets
+    sets[[input$gv_set]] <- NULL
+    rv$gene_sets <- sets
+    tryCatch(save_gene_sets(sets), error = notify_error)
+  })
+
+  gv_genes <- debounce(reactive(input$gv_genes), 600)
+
+  gv_ready <- reactive({
+    obj <- rv$obj
+    validate(need(!is.null(obj), "データを読み込んで解析してください。"),
+             need(length(gv_genes()) > 0, "左で遺伝子を選んでください。"))
+    obj
+  })
+
+  split_or_null <- function(x) if (is.null(x) || !nzchar(x)) NULL else x
+  num_or_null <- function(x) if (is.null(x) || is.na(x)) NULL else x
+
+  feature_plot_r <- function(combine = TRUE, genes = gv_genes()) {
+    obj <- gv_ready()
+    feature_plot_grid(obj, genes, reduction = input$gv_reduction, ncol = input$gv_ncol,
+                      split_by = split_or_null(input$gv_split_by), pt_size = num_or_null(input$gv_pt_size),
+                      max_cutoff = if (is.na(input$gv_max_q)) NA else input$gv_max_q,
+                      colors = color_schemes[[input$gv_colors]], combine = combine)
+  }
+
+  violin_r <- function(genes = gv_genes()) {
+    obj <- gv_ready()
+    violin_grid(obj, genes, group_by = input$gv_group_by, split_by = split_or_null(input$gv_split_by),
+                ncol = input$gv_ncol)
+  }
+
+  panel_rows <- function(ncol_per_row) {
+    n <- length(gv_genes())
+    if (n == 0) return(1)
+    ceiling(n / max(1, ncol_per_row))
+  }
+
+  output$gv_feature_ui <- renderUI({
+    split <- split_or_null(input$gv_split_by)
+    rows <- if (!is.null(split) && !is.null(rv$obj)) length(gv_genes()) else panel_rows(input$gv_ncol)
+    plotOutput("gv_feature", height = paste0(max(1, rows) * input$gv_panel_px, "px"))
+  })
+  output$gv_feature <- renderPlot(feature_plot_r(), res = 96)
+
+  output$gv_violin_ui <- renderUI({
+    plotOutput("gv_violin", height = paste0(panel_rows(input$gv_ncol) * input$gv_panel_px, "px"))
+  })
+  output$gv_violin <- renderPlot(violin_r(), res = 96)
+
+  output$gv_dot <- renderPlot({
+    obj <- gv_ready()
+    dot_plot(obj, gv_genes(), group_by = input$gv_group_by)
+  }, res = 96)
+
+  output$gv_cluster <- renderPlot({
+    obj <- rv$obj
+    req(obj, input$gv_reduction %in% names(obj@reductions), input$gv_group_by %in% colnames(obj[[]]))
+    cluster_plot(obj, group_by = input$gv_group_by, reduction = input$gv_reduction,
+                 split_by = input$gv_split_by)
+  }, res = 96)
+
+  output$gv_download <- downloadHandler(
+    filename = function() {
+      sprintf("%s_%s.%s", input$gv_type, format(Sys.time(), "%Y%m%d_%H%M%S"),
+              if (isTRUE(input$gv_one_per_page)) "pdf" else input$gv_fmt)
+    },
+    content = function(file) {
+      type <- input$gv_type
+      per_page <- isTRUE(input$gv_one_per_page) && type %in% c("feature", "violin")
+      plot <- if (per_page) {
+        if (type == "feature") feature_plot_r(combine = FALSE)
+        else lapply(gv_genes(), function(g) violin_r(genes = g))
+      } else switch(type,
+        feature = feature_plot_r(),
+        violin = violin_r(),
+        dot = dot_plot(gv_ready(), gv_genes(), group_by = input$gv_group_by),
+        cluster = cluster_plot(rv$obj, group_by = input$gv_group_by, reduction = input$gv_reduction,
+                               split_by = input$gv_split_by))
+      save_plot_file(plot, file, format = if (per_page) "pdf" else input$gv_fmt,
+                     width = input$gv_w, height = input$gv_h, dpi = input$gv_dpi)
+    }
+  )
+
+  # --- 6. Markers & annotation ----------------------------------------------
+  observeEvent(list(rv$obj, input$mk_group_by), {
+    obj <- rv$obj
+    req(obj, input$mk_group_by %in% colnames(obj[[]]))
+    lv <- levels(factor(obj[[input$mk_group_by, drop = TRUE]]))
+    updateSelectInput(session, "mk_ident", choices = c("全グループ" = "__all__", lv))
+    old <- isolate(rv$annot)
+    nm <- if (!is.null(old) && identical(old$group, lv)) old$name else {
+      if ("cell_type" %in% colnames(obj[[]])) {
+        ct <- tapply(as.character(obj$cell_type), obj[[input$mk_group_by, drop = TRUE]], function(x) names(which.max(table(x))))
+        as.character(ct[lv])
+      } else rep("", length(lv))
+    }
+    rv$annot <- data.frame(group = lv,
+                           n_cells = as.integer(table(obj[[input$mk_group_by, drop = TRUE]])[lv]),
+                           top_markers = "", name = nm, stringsAsFactors = FALSE)
+  })
+
+  observeEvent(input$mk_run, {
+    obj <- rv$obj
+    req(obj, input$mk_group_by)
+    withProgress(message = "マーカー遺伝子を計算中...", value = 0.3, {
+      tryCatch({
+        SeuratObject::Idents(obj) <- input$mk_group_by
+        res <- if (input$mk_ident == "__all__") {
+          Seurat::FindAllMarkers(obj, logfc.threshold = input$mk_logfc, min.pct = input$mk_minpct,
+                                 only.pos = input$mk_onlypos, verbose = FALSE)
+        } else {
+          r <- Seurat::FindMarkers(obj, ident.1 = input$mk_ident, logfc.threshold = input$mk_logfc,
+                                   min.pct = input$mk_minpct, only.pos = input$mk_onlypos, verbose = FALSE)
+          r$cluster <- input$mk_ident
+          r$gene <- rownames(r)
+          r
+        }
+        if (nrow(res) == 0) stop("条件を満たすマーカー遺伝子がありませんでした。")
+        rv$markers <- res
+        add_script("マーカー遺伝子", c(
+          sprintf('Idents(obj) <- "%s"', input$mk_group_by),
+          if (input$mk_ident == "__all__") {
+            sprintf("markers <- FindAllMarkers(obj, logfc.threshold = %s, min.pct = %s, only.pos = %s)",
+                    input$mk_logfc, input$mk_minpct, input$mk_onlypos)
+          } else {
+            sprintf('markers <- FindMarkers(obj, ident.1 = "%s", logfc.threshold = %s, min.pct = %s, only.pos = %s)',
+                    input$mk_ident, input$mk_logfc, input$mk_minpct, input$mk_onlypos)
+          }))
+        an <- rv$annot
+        if (!is.null(an)) {
+          top <- tapply(res$gene, res$cluster, function(g) paste(utils::head(g, 5), collapse = ", "))
+          an$top_markers <- ifelse(an$group %in% names(top), as.character(top[an$group]), an$top_markers)
+          rv$annot <- an
+        }
+      }, error = notify_error)
+    })
+  })
+
+  markers_view <- reactive({
+    res <- rv$markers
+    req(res)
+    fc_col <- intersect(c("avg_log2FC", "avg_logFC"), colnames(res))[1]
+    res <- res[order(res$cluster, -res[[fc_col]]), , drop = FALSE]
+    res <- do.call(rbind, lapply(split(res, res$cluster), utils::head, n = input$mk_top))
+    out <- data.frame(グループ = res$cluster, 遺伝子 = res$gene, log2FC = round(res[[fc_col]], 3),
+                      pct.1 = res$pct.1, pct.2 = res$pct.2, p_val_adj = signif(res$p_val_adj, 3),
+                      check.names = FALSE)
+    rownames(out) <- NULL
+    out
+  })
+
+  output$mk_table <- DT::renderDT({
+    DT::datatable(markers_view(), selection = "multiple", filter = "top", rownames = FALSE,
+                  options = list(pageLength = 15, scrollX = TRUE))
+  })
+
+  observeEvent(input$mk_to_plot, {
+    sel <- input$mk_table_rows_selected
+    if (length(sel) == 0) {
+      showNotification("表で遺伝子を選択してください (行をクリック)。", type = "warning")
+      return()
+    }
+    add_genes(markers_view()[["遺伝子"]][sel])
+    updateNavbarPage(session, "main_tabs", "genes")
+  })
+
+  observeEvent(input$mk_top_to_plot, {
+    mv <- markers_view()
+    top1 <- mv[["遺伝子"]][!duplicated(mv[["グループ"]])]
+    add_genes(unique(top1), replace = TRUE)
+    updateNavbarPage(session, "main_tabs", "genes")
+  })
+
+  output$an_table <- DT::renderDT({
+    an <- rv$annot
+    req(an)
+    DT::datatable(an, rownames = FALSE, selection = "none",
+                  colnames = c("グループ", "細胞数", "上位マーカー", "名前"),
+                  editable = list(target = "cell", disable = list(columns = 0:2)),
+                  options = list(pageLength = 50, dom = "t"))
+  })
+
+  observeEvent(input$an_table_cell_edit, {
+    info <- input$an_table_cell_edit
+    an <- rv$annot
+    an[info$row, info$col + 1] <- info$value
+    rv$annot <- an
+  })
+
+  observeEvent(input$an_save, {
+    req(rv$obj, rv$annot, input$mk_group_by)
+    an <- rv$annot
+    name <- ifelse(nzchar(trimws(an$name)), trimws(an$name), an$group)
+    map <- stats::setNames(name, an$group)
+    obj <- rv$obj
+    grp <- as.character(obj[[input$mk_group_by, drop = TRUE]])
+    obj$cell_type <- factor(unname(map[grp]), levels = unique(name))
+    rv$obj <- obj
+    add_script("細胞型の注釈", c(
+      sprintf("annot <- c(%s)", paste(sprintf('"%s" = "%s"', an$group, name), collapse = ", ")),
+      sprintf('obj$cell_type <- unname(annot[as.character(obj$%s)])', input$mk_group_by)))
+    showNotification("cell_type を保存しました。「5. 遺伝子の可視化」の色分けで選べます。", type = "message")
+  })
+
+  # --- 7. Export ------------------------------------------------------------
+  full_script <- reactive({
+    c("# seuratMilkGUI が生成したスクリプト", paste("#", format(Sys.time())), rv$script)
+  })
+
+  output$script_preview <- renderText(paste(full_script(), collapse = "\n"))
+
+  output$dl_rds <- downloadHandler(
+    filename = function() sprintf("seurat_%s.rds", format(Sys.Date(), "%Y%m%d")),
+    content = function(file) {
+      obj <- if (is.null(rv$obj)) rv$raw else rv$obj
+      req(obj)
+      saveRDS(obj, file)
+    }
+  )
+  output$dl_meta <- downloadHandler(
+    filename = function() sprintf("metadata_%s.csv", format(Sys.Date(), "%Y%m%d")),
+    content = function(file) {
+      obj <- if (is.null(rv$obj)) rv$raw else rv$obj
+      req(obj)
+      utils::write.csv(cbind(cell = colnames(obj), obj[[]]), file, row.names = FALSE)
+    }
+  )
+  output$dl_script <- downloadHandler(
+    filename = function() sprintf("analysis_%s.R", format(Sys.Date(), "%Y%m%d")),
+    content = function(file) writeLines(full_script(), file, useBytes = TRUE)
+  )
+}
