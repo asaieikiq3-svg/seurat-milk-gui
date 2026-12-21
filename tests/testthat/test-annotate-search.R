@@ -1,0 +1,76 @@
+test_that("bundled mouse marker table is well formed", {
+  db <- load_marker_db()
+  expect_true(all(c("compartment", "type", "subtype") %in% db$level))
+  # every type / subtype points at an existing parent
+  parents <- db$parent[db$level != "compartment"]
+  expect_true(all(parents %in% db$label[db$level %in% c("compartment", "type")]))
+  expect_false(anyDuplicated(db$label) > 0)
+  expect_true(all(lengths(db$gene_list) >= 2))
+  # requested coverage: fibroblast subtypes and the five tissues
+  expect_gte(sum(db$level == "subtype" & db$parent == "Fibroblast"), 5)
+  for (t in c("spleen", "LN", "Peyer", "lung", "mammary")) {
+    expect_true(any(grepl(t, db$tissues, ignore.case = TRUE)), info = t)
+  }
+})
+
+test_that("tissue filter keeps general sets and drops other tissues", {
+  db <- load_marker_db()
+  lung <- filter_marker_db(db, "lung")
+  expect_true("Lung AT2" %in% lung$label)
+  expect_true("B cell" %in% lung$label)
+  expect_false("Mammary luminal HS" %in% lung$label)
+  expect_equal(nrow(filter_marker_db(db, NULL)), nrow(db))
+})
+
+test_that("hierarchical labels follow compartment -> type -> subtype", {
+  db <- data.frame(level = c("compartment", "compartment", "type", "type", "type", "subtype", "subtype"),
+                   parent = c("", "", "Immune", "Mesenchymal", "Immune", "Fibroblast", "Fibroblast"),
+                   label = c("Immune", "Mesenchymal", "B cell", "Fibroblast", "T cell", "Pi16", "Col15a1"),
+                   stringsAsFactors = FALSE)
+  sc <- rbind(
+    matrix(c(1, 0, 0.9, 0.5, 0.1, 0, 0), 3, 7, byrow = TRUE),   # B cells (Fibroblast high but wrong compartment)
+    matrix(c(0, 1, 0, 0.8, 0, 0.6, 0.1), 3, 7, byrow = TRUE)    # Pi16 fibroblasts
+  )
+  colnames(sc) <- db$label
+  rownames(sc) <- paste0("c", 1:6)
+  scored <- list(scores = sc, db = db)
+  tab <- label_groups(scored, rep(c("0", "1"), each = 3))
+  expect_equal(tab$label, c("B cell", "Pi16"))
+  expect_equal(tab$compartment, c("Immune", "Mesenchymal"))
+  expect_equal(unname(label_cells(scored)), rep(c("B cell", "Fibroblast"), each = 3))
+})
+
+test_that("ARI and marker specificity behave as expected", {
+  a <- rep(1:3, each = 10)
+  expect_equal(ari(a, a), 1)
+  expect_equal(ari(a, rev(a)), 1)
+  expect_lt(abs(ari(a, rep(1:3, 10))), 0.1)
+  # two clean marker blocks: correct split is more specific than an arbitrary one
+  detect <- Matrix::Matrix(0, 20, 40, sparse = TRUE)
+  detect[1:10, 1:20] <- 1
+  detect[11:20, 21:40] <- 1
+  good <- rep(1:2, each = 20)
+  bad <- rep(1:4, each = 10)
+  expect_gt(marker_specificity(detect, good), marker_specificity(detect, bad))
+  expect_equal(label_agreement(c(1, 1, 2, 2), c("a", "a", "b", "Unassigned")), NA_real_)
+})
+
+test_that("number lists are parsed from free text", {
+  expect_equal(parse_number_list("10, 20 30;40, x"), c(10, 20, 30, 40))
+})
+
+test_that("parameter search ranks configurations on a small dataset", {
+  d <- file.path(tempdir(), "ps")
+  make_fake_10x(d, n_cells = 200, n_genes = 500)
+  obj <- load_samples(scan_10x_dir(d), min_cells = 0, min_features = 0)
+  obj <- suppressWarnings(run_pipeline(obj, nfeatures = 200, dims = 10, resolution = 0.5, k = 15))
+  tab <- param_search(obj, dims_grid = c(5, 10), k_grid = c(10, 20), res_grid = c(0.4, 0.8),
+                      ref_labels = stats::setNames(sample(c("A", "B"), ncol(obj), TRUE), colnames(obj)))
+  expect_equal(nrow(tab), 8)
+  expect_true(all(diff(tab$score) <= 0))
+  expect_true(all(c("silhouette", "specificity", "agreement", "n_clusters") %in% names(tab)))
+  st <- cluster_stability(obj, structure(tab[1:2, ], cells = attr(tab, "cells")), n_boot = 2)
+  expect_length(st, 2)
+  expect_true(all(st <= 1))
+  expect_s3_class(resolution_tree(obj, 10, 15, c(0.4, 0.8, 1.2)), "ggplot")
+})

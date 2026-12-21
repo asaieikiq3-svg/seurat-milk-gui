@@ -18,7 +18,7 @@ app_server <- function(input, output, session) {
     raw = NULL, obj = NULL, th = NULL, script = character(0),
     milk = NULL, milk_cmd = milk_find_command(check_julia = FALSE),
     markers = NULL, annot = NULL, gene_sets = load_gene_sets(), missing = character(0),
-    load_msg = NULL
+    load_msg = NULL, celltype = NULL, search = NULL, pending_annot = NULL
   )
 
   add_script <- function(title, lines) {
@@ -225,6 +225,8 @@ app_server <- function(input, output, session) {
       rv$obj <- apply_qc(rv$raw, rv$th)
       rv$milk <- NULL
       rv$markers <- NULL
+      rv$celltype <- NULL
+      rv$search <- NULL
       add_script("QC", qc_code(rv$th, rv$raw@misc$mt_pattern))
       showNotification(sprintf("QC後: %d 細胞", ncol(rv$obj)), type = "message")
       updateNavbarPage(session, "main_tabs", "analysis")
@@ -248,12 +250,14 @@ app_server <- function(input, output, session) {
     tryCatch({
       res <- run_with_progress("解析中...", 7, function(p) {
         run_pipeline(obj, method = input$pl_method, nfeatures = input$pl_nfeatures,
-                     dims = input$pl_dims, resolution = input$pl_res, progress = p)
+                     dims = input$pl_dims, resolution = input$pl_res, k = input$pl_k, progress = p)
       })
       rv$obj <- res
       rv$milk <- NULL
       rv$markers <- NULL
-      add_script("正規化〜UMAP", pipeline_code(input$pl_method, input$pl_nfeatures, input$pl_dims, input$pl_res))
+      rv$celltype <- NULL
+      rv$search <- NULL
+      add_script("正規化〜UMAP", pipeline_code(input$pl_method, input$pl_nfeatures, input$pl_dims, input$pl_res, input$pl_k))
     }, error = notify_error)
   })
 
@@ -263,13 +267,16 @@ app_server <- function(input, output, session) {
       prev_dims <- rv$obj@misc$pipeline$dims
       redo_umap <- is.null(prev_dims) || prev_dims != input$pl_dims || !"umap" %in% names(rv$obj@reductions)
       res <- run_with_progress("再クラスタリング中...", 3, function(p) {
-        recluster(rv$obj, dims = input$pl_dims, resolution = input$pl_res, umap = redo_umap, progress = p)
+        recluster(rv$obj, dims = input$pl_dims, resolution = input$pl_res, k = input$pl_k,
+                  umap = redo_umap, progress = p)
       })
       res@misc$pipeline$dims <- input$pl_dims
+      res@misc$pipeline$k <- input$pl_k
       res@misc$pipeline$resolution <- input$pl_res
       rv$obj <- res
       rv$markers <- NULL
-      lines <- recluster_code(input$pl_dims, input$pl_res)
+      rv$celltype <- NULL
+      lines <- recluster_code(input$pl_dims, input$pl_res, input$pl_k)
       add_script("再クラスタリング", if (redo_umap) lines else lines[1:2])
     }, error = notify_error)
   })
@@ -293,7 +300,7 @@ app_server <- function(input, output, session) {
       cur <- isolate(input[[id]])
       if (!clusters_new && !is.null(cur) && cur %in% cols) cur else default
     }
-    for (id in c("pl_group_by", "gv_group_by", "mk_group_by")) {
+    for (id in c("pl_group_by", "gv_group_by", "mk_group_by", "ct_group_by")) {
       updateSelectInput(session, id, choices = cols, selected = keep_sel(id, def))
     }
     for (id in c("pl_split_by", "gv_split_by")) {
@@ -609,7 +616,11 @@ app_server <- function(input, output, session) {
     lv <- levels(factor(obj[[input$mk_group_by, drop = TRUE]]))
     updateSelectInput(session, "mk_ident", choices = c("全グループ" = "__all__", lv))
     old <- isolate(rv$annot)
-    nm <- if (!is.null(old) && identical(old$group, lv)) old$name else {
+    pending <- isolate(rv$pending_annot)
+    nm <- if (!is.null(pending) && all(lv %in% names(pending))) {
+      rv$pending_annot <- NULL
+      unname(pending[lv])
+    } else if (!is.null(old) && identical(old$group, lv)) old$name else {
       if ("cell_type" %in% colnames(obj[[]])) {
         ct <- tapply(as.character(obj$cell_type), obj[[input$mk_group_by, drop = TRUE]], function(x) names(which.max(table(x))))
         as.character(ct[lv])
@@ -723,7 +734,10 @@ app_server <- function(input, output, session) {
     showNotification("cell_type を保存しました。「5. 遺伝子の可視化」の色分けで選べます。", type = "message")
   })
 
-  # --- 7. Export ------------------------------------------------------------
+  server_celltype(input, output, session, rv, add_script)
+  server_search(input, output, session, rv, add_script)
+
+  # --- 9. Export ------------------------------------------------------------
   full_script <- reactive({
     c("# seuratMilkGUI が生成したスクリプト", paste("#", format(Sys.time())), rv$script)
   })

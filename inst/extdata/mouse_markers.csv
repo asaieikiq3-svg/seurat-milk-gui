@@ -1,0 +1,60 @@
+level,parent,label,genes,tissues,source
+compartment,,Immune,Ptprc Coro1a Laptm5 Cd52,all,canonical
+compartment,,Endothelial,Pecam1 Cdh5 Cldn5 Egfl7 Emcn,all,canonical
+compartment,,Mesenchymal,Col1a1 Col1a2 Col3a1 Dcn Lum Pdgfrb,all,canonical
+compartment,,Epithelial,Epcam Krt8 Krt18 Krt19 Cdh1,all,canonical
+compartment,,Erythroid,Hba-a1 Hba-a2 Hbb-bs Hbb-bt Alas2,all,canonical
+type,Immune,B cell,Cd79a Cd79b Ms4a1 Cd19 Ebf1 Pax5,all,canonical
+type,Immune,Germinal center B cell,Aicda S1pr2 Rgs13 Mef2b Gcsam,spleen/LN/Peyer's patch,canonical
+type,Immune,Plasma cell,Jchain Sdc1 Xbp1 Prdm1 Txndc5,all,canonical
+type,Immune,CD4 T cell,Cd3e Cd3d Cd4 Cd40lg,all,canonical
+type,Immune,CD8 T cell,Cd3e Cd3d Cd8a Cd8b1,all,canonical
+type,Immune,Treg,Foxp3 Il2ra Ctla4 Ikzf2,all,canonical
+type,Immune,gamma-delta T cell,Trdc Tcrg-C1 Trgc1 Trgc2 Cd163l1,all,canonical
+type,Immune,NK cell,Ncr1 Klrb1c Nkg7 Gzma Prf1,all,canonical
+type,Immune,ILC2,Il1rl1 Gata3 Areg Klrg1,lung/mammary,canonical
+type,Immune,ILC3,Rorc Il23r Il22,Peyer's patch/LN,canonical
+type,Immune,Neutrophil,S100a8 S100a9 Retnlg Csf3r Ly6g Cxcr2,all,canonical
+type,Immune,Classical monocyte,Ly6c2 Ccr2 Plac8,all,canonical
+type,Immune,Non-classical monocyte,Treml4 Ace Nr4a1 Cd300e,all,canonical
+type,Immune,Macrophage,C1qa C1qb C1qc Adgre1 Mertk,all,canonical
+type,Immune,Alveolar macrophage,Ear2 Krt79 Chil3 Siglecf Pparg,lung,canonical
+type,Immune,Red pulp macrophage,Spic Vcam1 Hmox1 Slc40a1,spleen,canonical
+type,Immune,cDC1,Xcr1 Clec9a Cadm1 Wdfy4,all,canonical
+type,Immune,cDC2,Cd209a Clec4a4 Mgl2 Sirpa,all,canonical
+type,Immune,Migratory DC (Ccr7+),Ccr7 Fscn1 Ccl22 Il4i1,LN/spleen,canonical
+type,Immune,pDC,Siglech Ccr9 Klk1 Cox6a2 Bst2,all,canonical
+type,Immune,Mast cell,Cpa3 Kit Fcer1a Mcpt4 Cma1 Tpsb2,all,canonical
+type,Immune,Basophil,Mcpt8 Prss34 Cd200r3,all,canonical
+type,Immune,Eosinophil,Prg2 Epx Ccr3 Il5ra,all,canonical
+type,Immune,Megakaryocyte/platelet,Ppbp Pf4 Itga2b Gp9,all,canonical
+type,Endothelial,Blood vessel EC,Pecam1 Cdh5 Cldn5 Egfl7,all,canonical
+type,Endothelial,Arterial EC,Gja5 Bmx Sema3g,all,canonical
+type,Endothelial,High endothelial venule,Glycam1 Chst4 Fut7,LN/Peyer's patch,canonical
+type,Endothelial,Lung capillary EC (aCap),Car4 Apln Ednrb,lung,Gillich et al. 2020 Nature
+type,Endothelial,Lung capillary EC (gCap),Gpihbp1 Aplnr Plvap,lung,Gillich et al. 2020 Nature
+type,Endothelial,Lymphatic EC,Prox1 Lyve1 Flt4 Mmrn1,all,canonical
+type,Mesenchymal,Fibroblast,Pdgfra Dcn Lum Col1a1 Col1a2 Gsn,all,canonical
+subtype,Fibroblast,Fibroblast Pi16+ (adventitial),Pi16 Dpp4 Ly6c1 Cd34,all (lung adventitial),Buechler et al. 2021 Nature; Tsukui et al. 2020 Nat Commun
+subtype,Fibroblast,Fibroblast Col15a1+ (parenchymal),Col15a1 Col4a1 Hspg2,all,Buechler et al. 2021 Nature
+subtype,Fibroblast,Lung alveolar fibroblast,Npnt Ces1d Itga8 Tcf21,lung,Tsukui et al. 2020 Nat Commun
+subtype,Fibroblast,Lung peribronchial fibroblast,Hhip Aspn,lung,Tsukui et al. 2020 Nat Commun
+subtype,Fibroblast,Activated fibroblast (Cthrc1+),Cthrc1 Postn Acta2 Tagln,injury/tumor,Tsukui et al. 2020 Nat Commun
+subtype,Fibroblast,LN T-zone reticular cell (Ccl19+),Ccl19 Ccl21a Il7,LN/spleen/Peyer's patch,Rodda et al. 2018 Immunity
+subtype,Fibroblast,Marginal reticular cell,Madcam1 Tnfsf11 Cxcl13,LN/Peyer's patch,Rodda et al. 2018 Immunity
+subtype,Fibroblast,Follicular dendritic cell,Cr2 Fcamr Cxcl13,LN/spleen/Peyer's patch,Rodda et al. 2018 Immunity
+type,Mesenchymal,Pericyte,Rgs5 Kcnj8 Abcc9 Higd1b,all,canonical
+type,Mesenchymal,Smooth muscle cell,Myh11 Cnn1 Des Actg2 Acta2,all,canonical
+type,Mesenchymal,Mesothelial cell,Msln Upk3b Lrrn4,lung/visceral,canonical
+type,Mesenchymal,Adipocyte,Adipoq Plin1 Lep Cidec,mammary fat pad,canonical
+type,Epithelial,Lung AT1,Ager Rtkn2 Hopx Emp2,lung,canonical
+type,Epithelial,Lung AT2,Sftpc Sftpb Lamp3 Napsa Slc34a2,lung,canonical
+type,Epithelial,Club cell,Scgb1a1 Scgb3a2 Cyp2f2,lung,canonical
+type,Epithelial,Ciliated cell,Foxj1 Ccdc153 Dynlrb2,lung,canonical
+type,Epithelial,Neuroendocrine cell,Calca Chga Ascl1 Resp18,lung,canonical
+type,Epithelial,Mammary luminal HS,Prlr Esr1 Pgr Foxa1 Cited1,mammary,Bach et al. 2017 Nat Commun
+type,Epithelial,Mammary luminal progenitor,Elf5 Kit Aldh1a3 Csn3,mammary,Bach et al. 2017 Nat Commun
+type,Epithelial,Mammary basal/myoepithelial,Krt14 Krt5 Oxtr Trp63 Acta2,mammary,Bach et al. 2017 Nat Commun
+type,Epithelial,Intestinal epithelium,Vil1 Cdh17 Lgals4,Peyer's patch,canonical
+type,Epithelial,M cell,Gp2 Tnfaip2,Peyer's patch,canonical
+type,Erythroid,Erythroid cell,Hba-a1 Hbb-bs Alas2 Car2,all,canonical

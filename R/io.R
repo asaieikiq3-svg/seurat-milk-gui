@@ -139,3 +139,12 @@ object_status <- function(obj) {
     has_umap = "umap" %in% names(obj@reductions)
   )
 }
+
+# Log-normalised expression matrix, for SeuratObject v4 and v5.
+get_norm_data <- function(obj) {
+  if (exists("LayerData", envir = asNamespace("SeuratObject"))) {
+    SeuratObject::LayerData(obj, layer = "data")
+  } else {
+    SeuratObject::GetAssayData(obj, slot = "data")
+  }
+}

@@ -108,10 +108,12 @@ app_ui <- function() {
           radioButtons("pl_method", "正規化", c("LogNormalize" = "LogNormalize", "SCTransform" = "SCT"), inline = TRUE),
           numericInput("pl_nfeatures", "高変動遺伝子の数", 2000, min = 200, step = 500),
           numericInput("pl_dims", "使う主成分の数", 30, min = 2, max = 100),
+          numericInput("pl_k", "近傍の数 (k)", 20, min = 5, max = 100),
           numericInput("pl_res", "クラスタリングの解像度", 0.5, min = 0.05, max = 5, step = 0.1),
           actionButton("pl_run", "解析を実行", class = "btn-primary"),
           br(), br(),
-          actionButton("pl_recluster", "解像度・主成分数だけ変えて再クラスタリング"),
+          actionButton("pl_recluster", "解像度・主成分数・kだけ変えて再クラスタリング"),
+          div(class = "step-help", "最適な値の候補は「4. 設定の探索」で調べられます。"),
           hr(),
           selectInput("pl_group_by", "色分け", choices = "seurat_clusters"),
           selectInput("pl_split_by", "分割表示", choices = c("なし" = ""))
@@ -127,9 +129,78 @@ app_ui <- function() {
       )
     ),
 
+    # 4. Parameter search -------------------------------------------------------
+    tabPanel(
+      "4. 設定の探索", value = "search",
+      sidebarLayout(
+        sidebarPanel(
+          width = 3,
+          div(class = "step-help", "主成分の数・近傍の数・解像度の組み合わせを総当たりで試し、評価指標の高い順に並べます。"),
+          textInput("ps_dims", "主成分の数", "10, 20, 30, 40"),
+          textInput("ps_k", "近傍の数 (k)", "10, 20, 30"),
+          textInput("ps_res", "解像度", "0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.6, 2.0"),
+          strong("評価指標の重み"),
+          sliderInput("ps_w_sil", "クラスタの分離 (シルエット)", 0, 2, 1, step = 0.25),
+          sliderInput("ps_w_spec", "マーカーの明瞭さ", 0, 2, 1, step = 0.25),
+          sliderInput("ps_w_agree", "推定細胞型との一致", 0, 2, 1, step = 0.25),
+          uiOutput("ps_agree_note"),
+          numericInput("ps_max_cells", "探索に使う最大細胞数", 20000, min = 1000, step = 5000),
+          fluidRow(column(6, numericInput("ps_top", "安定性を測る上位", 5, min = 0, max = 20)),
+                   column(6, numericInput("ps_boot", "繰り返し回数", 5, min = 2, max = 20))),
+          actionButton("ps_run", "探索を実行", class = "btn-primary")
+        ),
+        mainPanel(
+          width = 9,
+          uiOutput("ps_status"),
+          div(class = "step-help", HTML(paste(
+            "<b>シルエット</b>: 同じクラスタの細胞が近く、他のクラスタと離れているほど高い。",
+            "<b>マーカーの明瞭さ</b>: 各クラスタの上位マーカー遺伝子が、そのクラスタだけで発現しているほど高い (似たクラスタに分けすぎると下がる)。",
+            "<b>推定細胞型との一致</b>: 「5. 細胞型の推定」の細胞ごとの推定とクラスタの一致度 (ARI)。",
+            "<b>安定性</b>: 細胞を80%に間引いてクラスタリングし直しても同じ分かれ方になるか (1 = 完全に同じ)。",
+            "<b>総合</b>は各指標の順位を重み付きで平均したもので、候補の並べ替えにだけ使います。", sep = "<br>"))),
+          DT::DTOutput("ps_table"),
+          actionButton("ps_apply", "表で選んだ設定を適用", class = "btn-primary"),
+          br(), br(),
+          fluidRow(
+            column(6, plotOutput("ps_heat", height = 420)),
+            column(6, plotOutput("ps_tree", height = 420))
+          )
+        )
+      )
+    ),
+
+    # 5. Cell type prediction ----------------------------------------------------
+    tabPanel(
+      "5. 細胞型の推定", value = "celltype",
+      sidebarLayout(
+        sidebarPanel(
+          width = 3,
+          div(class = "step-help", "マウスのマーカー遺伝子セットのスコアから、クラスタごとに細胞型の候補を出します。結果は「8. マーカー・注釈」で確認・修正してください。"),
+          checkboxGroupInput("ct_tissues", "組織", choices = tissue_keywords, selected = tissue_keywords),
+          selectInput("ct_group_by", "グループ", choices = "seurat_clusters"),
+          numericInput("ct_margin", "確信度「高」とする差の下限", 0.05, min = 0, step = 0.01),
+          fileInput("ct_db_file", "独自のマーカー表 (CSV, 任意)", accept = ".csv"),
+          downloadLink("ct_db_download", "同梱のマーカー表をダウンロード (編集の雛形)"),
+          br(), br(),
+          actionButton("ct_run", "細胞型を推定", class = "btn-primary"),
+          hr(),
+          actionButton("ct_to_annot", "推定を注釈表に反映")
+        ),
+        mainPanel(
+          width = 9,
+          uiOutput("ct_status"),
+          DT::DTOutput("ct_table"),
+          fluidRow(
+            column(6, plotOutput("ct_umap", height = 520)),
+            column(6, plotOutput("ct_heat", height = 620))
+          )
+        )
+      )
+    ),
+
     # 4. MILK -----------------------------------------------------------------
     tabPanel(
-      "4. MILK", value = "milk",
+      "6. MILK", value = "milk",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -173,7 +244,7 @@ app_ui <- function() {
 
     # 5. Gene visualisation -----------------------------------------------------
     tabPanel(
-      "5. 遺伝子の可視化", value = "genes",
+      "7. 遺伝子の可視化", value = "genes",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -223,7 +294,7 @@ app_ui <- function() {
 
     # 6. Markers & annotation ----------------------------------------------------
     tabPanel(
-      "6. マーカー・注釈", value = "markers",
+      "8. マーカー・注釈", value = "markers",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -253,7 +324,7 @@ app_ui <- function() {
 
     # 7. Export -----------------------------------------------------------------
     tabPanel(
-      "7. 保存", value = "export",
+      "9. 保存", value = "export",
       fluidPage(
         h4("結果の保存"),
         downloadButton("dl_rds", "Seuratオブジェクト (.rds)"),
