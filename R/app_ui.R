@@ -8,7 +8,7 @@ app_ui <- function() {
     .qc-row { border-bottom: 1px solid #eee; padding-bottom: 6px; margin-bottom: 6px; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI",
+    title = "Seurat × MILK GUI v0.2.0",
     id = "main_tabs",
     header = tags$head(tags$style(HTML(css))),
 
