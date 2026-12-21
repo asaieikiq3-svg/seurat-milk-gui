@@ -54,7 +54,8 @@ MILKのビルド済み実行ファイルはLinux用だけなので、Windowsで�
    ```julia
    using Pkg; Pkg.add(url="https://github.com/yachielab/milk.git")
    ```
-4. アプリの「4. MILK」タブで「Julia 経由で実行する」にチェックを入れて「検出し直す」を押します。`julia` が見つからない場合は、パス欄に `julia.exe` の場所を入力してください(例:`C:\Users\<名前>\AppData\Local\Microsoft\WindowsApps\julia.exe`)。
+4. **Windowsの開発者モードをオンにします**。MILKは実行中にシンボリックリンクを作るため、Windowsでは開発者モード(または管理者権限)が必要です。「設定 → システム → 開発者向け → 開発者モード」をオンにして、Rを再起動してください。
+5. アプリの「4. MILK」タブで「Julia 経由で実行する」にチェックを入れて「検出し直す」を押します。`julia` が見つからない場合は、パス欄に `julia.exe` の場所を入力してください(例:`C:\Users\<名前>\AppData\Local\Microsoft\WindowsApps\julia.exe`)。
 
 初回の実行時は、Juliaのパッケージのコンパイルに数分かかります。
 

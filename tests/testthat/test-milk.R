@@ -47,3 +47,28 @@ test_that("end-to-end: pipeline + real MILK binary (skipped without MILK)", {
     expect_equal(length(unique(g)), tab$n_groups[tab$iteration == lvl])
   }
 })
+
+test_that("error hints recognise Windows symlink and lock failures", {
+  expect_match(milk_error_hint("IOError: symlink(...): operation not permitted (EPERM)"), "開発者モード")
+  expect_match(milk_error_hint("IOError: unlink(...): resource busy or locked (EBUSY)"), "使用中")
+  expect_equal(milk_error_hint("all fine"), "")
+})
+
+test_that("re-running MILK into an existing output folder works and log stays outside", {
+  cmd <- milk_find_command(check_julia = FALSE)
+  skip_if(is.null(cmd), "MILK not installed")
+  d <- file.path(tempdir(), "rerun")
+  dir.create(d, showWarnings = FALSE)
+  set.seed(5)
+  emb <- matrix(stats::rnorm(200 * 5), 200, dimnames = list(sprintf("c%03d", 1:200), NULL))
+  inp <- file.path(d, "in.csv")
+  utils::write.table(emb, inp, sep = ",", col.names = FALSE, quote = FALSE)
+  out <- file.path(d, "milk.out")
+  milk_run(cmd, inp, out)
+  writeLines("stale", file.path(out, "stale.txt"))
+  milk_run(cmd, inp, out)
+  expect_false(file.exists(file.path(out, "stale.txt")))
+  expect_true(file.exists(paste0(normalizePath(out), ".log")))
+  expect_false(file.exists(file.path(out, "milk.log")))
+  expect_equal(sum(milk_read(out)$vertices$iteration == 0), 200)
+})

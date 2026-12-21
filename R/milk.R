@@ -50,14 +50,26 @@ milk_write_input <- function(obj, file, reduction = "pca", dims = 30) {
 #' Run MILK.
 #'
 #' @param cmd Output of [milk_find_command()].
-#' @return Path of the output directory. The log is in `<outdir>/milk.log`.
+#' @return Path of the output directory. The log is written next to it, as
+#'   `<outdir>.log`.
 milk_run <- function(cmd, input, outdir, percentile = 1.0, metric = "euclidean",
                      linkage = "ward", threads = 1, seed = 21, extra_args = character(0)) {
-  dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
-  log <- file.path(outdir, "milk.log")
+  parent <- dirname(outdir)
+  dir.create(parent, recursive = TRUE, showWarnings = FALSE)
+  outdir <- file.path(normalizePath(parent), basename(outdir))
+  # The log must live outside `outdir`: MILK deletes `outdir` on start, and on
+  # Windows a file that is open (our log redirect) cannot be deleted.
+  log <- paste0(outdir, ".log")
+  # Remove the previous result ourselves so MILK does not have to.
+  if (dir.exists(outdir)) {
+    unlink(outdir, recursive = TRUE, force = TRUE)
+    if (dir.exists(outdir)) {
+      stop(sprintf("前回のMILK出力フォルダを削除できません。エクスプローラー等で開いていないか確認してください: %s", outdir))
+    }
+  }
   args <- c(cmd$prefix_args,
             "-i", shQuote(normalizePath(input)),
-            "-o", shQuote(normalizePath(outdir)),
+            "-o", shQuote(outdir),
             "-t", format(percentile),
             "-m", metric,
             "--linkage", linkage,
@@ -68,10 +80,30 @@ milk_run <- function(cmd, input, outdir, percentile = 1.0, metric = "euclidean",
   status <- system2(cmd$command, args, stdout = log, stderr = log)
   vert <- file.path(outdir, "output", "vertices.csv.gz")
   if (!identical(as.integer(status), 0L) || !file.exists(vert)) {
-    tail_log <- if (file.exists(log)) paste(utils::tail(readLines(log, warn = FALSE), 15), collapse = "\n") else ""
-    stop(sprintf("MILKの実行に失敗しました (終了コード %s)。\n%s", status, tail_log))
+    log_lines <- if (file.exists(log)) readLines(log, warn = FALSE) else character(0)
+    hint <- milk_error_hint(log_lines)
+    tail_log <- paste(utils::tail(log_lines, 15), collapse = "\n")
+    stop(sprintf("MILKの実行に失敗しました (終了コード %s)。%s\nログ: %s\n%s",
+                 status, if (nzchar(hint)) paste0("\n", hint) else "", log, tail_log))
   }
   outdir
+}
+
+# Translate known MILK failures into an actionable message.
+milk_error_hint <- function(log_lines) {
+  txt <- paste(log_lines, collapse = "\n")
+  if (grepl("symlink", txt, ignore.case = TRUE)) {
+    return(paste("原因: Windowsでシンボリックリンクを作成できませんでした。",
+                 "「設定 → システム → 開発者向け → 開発者モード」をオンにしてから、Rを再起動して実行し直してください。"))
+  }
+  if (grepl("EBUSY|EPERM|EACCES|resource busy|permission denied", txt, ignore.case = TRUE)) {
+    return(paste("原因: ファイルが使用中か、書き込み権限がありません。",
+                 "作業フォルダをエクスプローラー等で開いていないか確認するか、別の作業フォルダを指定してください。"))
+  }
+  if (grepl("Package Milk not found|ArgumentError: Package Milk", txt)) {
+    return("原因: JuliaにMILKがインストールされていません。READMEの手順3を実行してください。")
+  }
+  ""
 }
 
 #' Read MILK output tables.
