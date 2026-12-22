@@ -27,27 +27,144 @@ app_server <- function(input, output, session) {
   }
 
   # --- 1. Load ----------------------------------------------------------------
+  # Sample list: one row per sample; type = "10x" or "rds"; files = list column.
+  # Sample list: one row per sample. `id` is stable so the text inputs keep
+  # their values when rows are added or removed.
+  rv$samples <- data.frame(id = integer(0), name = character(0), type = character(0),
+                           source = character(0), stringsAsFactors = FALSE)
+  rv$sample_files <- list()
+  rv$next_id <- 1L
+
+  add_samples <- function(entries, type, source_fun) {
+    sl <- current_samples()
+    files <- rv$sample_files
+    for (nm in names(entries)) {
+      name <- make.unique(c(sl$name, nm))[nrow(sl) + 1]
+      sl <- rbind(sl, data.frame(id = rv$next_id, name = name, type = type, source = source_fun(nm),
+                                 condition = name, stringsAsFactors = FALSE))
+      rv$next_id <- rv$next_id + 1L
+      files[[length(files) + 1]] <- entries[[nm]]
+    }
+    rv$samples <- sl[, c("id", "name", "type", "source")]
+    rv$sample_init <- sl
+    rv$sample_files <- files
+  }
+
+  # Names / conditions as currently typed in the editor.
+  current_samples <- function() {
+    sl <- isolate(rv$samples)
+    if (nrow(sl) == 0) return(cbind(sl, condition = character(0)))
+    init <- isolate(rv$sample_init)
+    get <- function(prefix, id, fallback) {
+      v <- isolate(input[[paste0(prefix, id)]])
+      if (is.null(v) || !nzchar(trimws(v))) fallback else trimws(v)
+    }
+    sl$name <- mapply(function(id, nm) get("sname_", id, nm), sl$id, sl$name)
+    sl$condition <- mapply(function(id, nm) get("scond_", id, init$condition[init$id == id][1]), sl$id, sl$name)
+    sl
+  }
+
+  output$sample_editor <- renderUI({
+    sl <- rv$samples
+    if (nrow(sl) == 0) return(div(class = "step-help", "まだサンプルがありません。左で選んで「リストに追加」を押してください。"))
+    init <- isolate(rv$sample_init)
+    header <- fluidRow(column(3, strong("サンプル名")), column(3, strong("条件")),
+                       column(5, strong("ファイル")), column(1, ""))
+    rows <- lapply(seq_len(nrow(sl)), function(i) {
+      id <- sl$id[i]
+      cur_name <- isolate(input[[paste0("sname_", id)]])
+      cur_cond <- isolate(input[[paste0("scond_", id)]])
+      fluidRow(
+        column(3, textInput(paste0("sname_", id), NULL, if (is.null(cur_name)) sl$name[i] else cur_name)),
+        column(3, textInput(paste0("scond_", id), NULL,
+                            if (is.null(cur_cond)) init$condition[init$id == id][1] else cur_cond)),
+        column(5, div(style = "padding-top: 7px; font-size: 90%; word-break: break-all;",
+                      sprintf("[%s] %s", sl$type[i], sl$source[i]))),
+        column(1, actionButton(paste0("srm_", id), "×", class = "btn-sm"))
+      )
+    })
+    tagList(header, rows)
+  })
+
+  registered <- new.env()
+  observe({
+    sl <- rv$samples
+    lapply(setdiff(sl$id, as.integer(ls(registered))), function(id) {
+      assign(as.character(id), TRUE, envir = registered)
+      observeEvent(input[[paste0("srm_", id)]], {
+        keep <- rv$samples$id != id
+        rv$samples <- rv$samples[keep, , drop = FALSE]
+        rv$sample_files <- rv$sample_files[keep]
+      }, ignoreInit = TRUE, once = TRUE)
+    })
+  })
+
+  observeEvent(input$add_btn, {
+    tryCatch({
+      mode <- input$load_mode
+      if (mode == "upload") {
+        f <- input$tenx_files
+        if (is.null(f) || nrow(f) == 0) stop("ファイルが選択されていません。")
+        g <- group_10x_files(f$name, f$datapath)
+        shown <- group_10x_files(f$name, f$name)
+        add_samples(g, "10x", function(nm) paste(basename(unlist(shown[[nm]])), collapse = ", "))
+      } else if (mode == "dir") {
+        g <- scan_10x_dir(trimws(input$tenx_dir))
+        add_samples(g, "10x", function(nm) dirname(g[[nm]]$matrix))
+      } else if (mode == "rds") {
+        f <- input$rds_file
+        if (is.null(f) || nrow(f) == 0) stop(".rds ファイルが選択されていません。")
+        e <- stats::setNames(as.list(f$datapath), tools::file_path_sans_ext(f$name))
+        add_samples(e, "rds", function(nm) paste0(nm, ".rds"))
+      } else {
+        paths <- trimws(unlist(strsplit(input$rds_paths, "\n")))
+        paths <- gsub('^"|"$', "", paths[nzchar(paths)])
+        if (length(paths) == 0) stop(".rds のパスを入力してください。")
+        miss <- paths[!file.exists(paths)]
+        if (length(miss)) stop(paste("ファイルが見つかりません:", paste(miss, collapse = ", ")))
+        e <- stats::setNames(as.list(paths), tools::file_path_sans_ext(basename(paths)))
+        add_samples(e, "rds", function(nm) e[[nm]])
+      }
+    }, error = notify_error)
+  })
+
+  observeEvent(input$clear_btn, {
+    rv$samples <- rv$samples[0, , drop = FALSE]
+    rv$sample_files <- list()
+  })
+
   observeEvent(input$load_btn, {
+    sl <- current_samples()
+    if (nrow(sl) == 0) {
+      showNotification("先に「リストに追加」でサンプルを追加してください。", type = "warning")
+      return()
+    }
+    if (anyDuplicated(sl$name)) {
+      showNotification(sprintf("サンプル名が重複しています: %s", paste(unique(sl$name[duplicated(sl$name)]), collapse = ", ")),
+                       type = "error")
+      return()
+    }
     withProgress(message = "読み込み中...", value = 0.2, {
-      res <- tryCatch({
-        mode <- input$load_mode
-        if (mode == "upload") {
-          f <- input$tenx_files
-          validate_files <- !is.null(f) && nrow(f) > 0
-          if (!validate_files) stop("ファイルが選択されていません。")
-          groups <- group_10x_files(f$name, f$datapath)
-          code_groups <- group_10x_files(f$name, f$name)
-          obj <- load_samples(groups, min_cells = input$min_cells, min_features = input$min_features)
-        } else if (mode == "dir") {
-          path <- trimws(input$tenx_dir)
-          groups <- scan_10x_dir(path)
-          code_groups <- groups
-          obj <- load_samples(groups, min_cells = input$min_cells, min_features = input$min_features)
+      tryCatch({
+        files <- stats::setNames(rv$sample_files, sl$name)
+        single_rds <- nrow(sl) == 1 && sl$type == "rds" && isTRUE(input$keep_processed)
+        if (single_rds) {
+          obj <- load_samples(rds = files[[1]])
+          if (!"condition" %in% colnames(obj[[]])) obj$condition <- obj$sample
+          if (!"batch" %in% colnames(obj[[]])) obj$batch <- obj$sample
         } else {
-          path <- if (!is.null(input$rds_file)) input$rds_file$datapath else trimws(input$rds_path)
-          if (!nzchar(path)) stop(".rds ファイルが指定されていません。")
-          obj <- load_samples(rds = path)
-          code_groups <- NULL
+          tenx <- files[sl$type == "10x"]
+          rds <- unlist(files[sl$type == "rds"])
+          obj <- combine_inputs(tenx = if (length(tenx)) tenx else NULL,
+                                rds = if (length(rds)) rds else NULL,
+                                min_cells = input$min_cells, min_features = input$min_features)
+          # condition per input sample (an .rds may hold several inner samples)
+          prefix <- vapply(as.character(obj$sample), function(x) {
+            hit <- sl$name[x == sl$name | startsWith(x, paste0(sl$name, "_"))]
+            if (length(hit)) hit[which.max(nchar(hit))] else x
+          }, character(1))
+          obj$input_file <- unname(prefix)
+          obj$condition <- unname(sl$condition[match(prefix, sl$name)])
         }
         incProgress(0.6)
         if (!"percent.mt" %in% colnames(obj[[]])) obj <- add_qc_metrics(obj)
@@ -60,30 +177,35 @@ app_server <- function(input, output, session) {
         rv$milk <- NULL
         rv$markers <- NULL
         rv$annot <- NULL
+        rv$celltype <- NULL
+        rv$search <- NULL
         st <- object_status(obj)
-        processed <- st$has_umap && st$has_clusters
+        processed <- single_rds && st$has_umap && st$has_clusters
         rv$obj <- if (processed) obj else NULL
 
-        rv$script <- c("library(Seurat)", "library(seuratMilkGUI)  # read_10x_files / milk_* を使う場合")
-        if (is.null(code_groups)) {
-          add_script("読み込み", sprintf('obj <- readRDS("%s")', if (!is.null(input$rds_file)) input$rds_file$name else path))
+        rv$script <- c("library(Seurat)", "library(seuratMilkGUI)")
+        if (single_rds) {
+          add_script("読み込み", sprintf('obj <- readRDS("%s")', sl$source[1]))
         } else {
-          lines <- unlist(lapply(names(code_groups), function(s) {
-            g <- code_groups[[s]]
-            sprintf('obj_%s <- CreateSeuratObject(read_10x_files("%s", "%s", "%s"), project = "%s", min.cells = %d, min.features = %d); obj_%s$sample <- "%s"',
-                    make.names(s), g$matrix, g$features, g$barcodes, s, as.integer(input$min_cells),
-                    as.integer(input$min_features), make.names(s), s)
+          tenx_lines <- unlist(lapply(which(sl$type == "10x"), function(i) {
+            g <- files[[i]]
+            sprintf('#   %s: read_10x_files("%s", "%s", "%s")', sl$name[i], basename(g$matrix), basename(g$features), basename(g$barcodes))
           }))
-          objs <- paste0("obj_", make.names(names(code_groups)))
-          lines <- c(lines, if (length(objs) == 1) sprintf("obj <- %s", objs) else
-            sprintf('obj <- merge(%s, c(%s), add.cell.ids = c(%s))', objs[1], paste(objs[-1], collapse = ", "),
-                    paste0('"', names(code_groups), '"', collapse = ", ")))
-          add_script("読み込み", lines)
+          add_script("読み込みと統合", c(
+            "# 10x: seuratMilkGUI::group_10x_files() / scan_10x_dir() の結果を tenx に、.rds のパスを rds に入れる",
+            tenx_lines,
+            if (any(sl$type == "rds")) sprintf("rds <- c(%s)", paste(sprintf('"%s" = "%s"', sl$name[sl$type == "rds"], sl$source[sl$type == "rds"]), collapse = ", ")),
+            sprintf("obj <- seuratMilkGUI::combine_inputs(tenx = tenx, rds = rds, min_cells = %d, min_features = %d)",
+                    as.integer(input$min_cells), as.integer(input$min_features)),
+            sprintf("obj$condition <- c(%s)[obj$input_file]",
+                    paste(sprintf('"%s" = "%s"', sl$name, sl$condition), collapse = ", "))))
         }
-        rv$load_msg <- sprintf("%d 細胞 × %d 遺伝子、サンプル: %s%s",
-                               st$n_cells, st$n_genes, paste(st$samples, collapse = ", "),
+        n_s <- length(st$samples)
+        rv$load_msg <- sprintf("%d 細胞 × %d 遺伝子、サンプル %d 個: %s%s",
+                               st$n_cells, st$n_genes, n_s, paste(st$samples, collapse = ", "),
                                if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜10 に進めます。" else
-                                 "\n次に「2. QC」で閾値を決めてください。")
+                                 paste0("\n次に「2. QC」で閾値を決めてください。",
+                                        if (n_s > 1) "サンプルが複数あるので、「3. 解析」でバッチ補正 (Harmony) を使うことをおすすめします。" else ""))
         if (!processed) updateNavbarPage(session, "main_tabs", "qc")
         TRUE
       }, error = notify_error)
@@ -98,7 +220,10 @@ app_server <- function(input, output, session) {
   output$load_samples_table <- renderTable({
     req(rv$raw)
     m <- rv$raw[[]]
-    data.frame(サンプル = names(table(m$sample)), 細胞数 = as.integer(table(m$sample)),
+    cond <- if ("condition" %in% names(m)) tapply(as.character(m$condition), m$sample, function(x) x[1]) else NULL
+    data.frame(サンプル = names(table(m$sample)),
+               条件 = if (is.null(cond)) "" else as.character(cond[names(table(m$sample))]),
+               細胞数 = as.integer(table(m$sample)),
                遺伝子数の中央値 = as.integer(tapply(m$nFeature_RNA, m$sample, stats::median)),
                UMI数の中央値 = as.integer(tapply(m$nCount_RNA, m$sample, stats::median)),
                check.names = FALSE)
@@ -254,14 +379,16 @@ app_server <- function(input, output, session) {
     tryCatch({
       res <- run_with_progress("解析中...", 7, function(p) {
         run_pipeline(obj, method = input$pl_method, nfeatures = input$pl_nfeatures,
-                     dims = input$pl_dims, resolution = input$pl_res, k = input$pl_k, progress = p)
+                     dims = input$pl_dims, resolution = input$pl_res, k = input$pl_k,
+                     batch = input$pl_batch, harmony_theta = input$pl_theta, progress = p)
       })
       rv$obj <- res
       rv$milk <- NULL
       rv$markers <- NULL
       rv$celltype <- NULL
       rv$search <- NULL
-      add_script("正規化〜UMAP", pipeline_code(input$pl_method, input$pl_nfeatures, input$pl_dims, input$pl_res, input$pl_k))
+      add_script("正規化〜UMAP", pipeline_code(input$pl_method, input$pl_nfeatures, input$pl_dims, input$pl_res, input$pl_k,
+                                         batch = res@misc$pipeline$batch, theta = input$pl_theta))
     }, error = notify_error)
   })
 
@@ -280,7 +407,7 @@ app_server <- function(input, output, session) {
       rv$obj <- res
       rv$markers <- NULL
       rv$celltype <- NULL
-      lines <- recluster_code(input$pl_dims, input$pl_res, input$pl_k)
+      lines <- recluster_code(input$pl_dims, input$pl_res, input$pl_k, reduction = analysis_reduction(res))
       add_script("再クラスタリング", if (redo_umap) lines else lines[1:2])
     }, error = notify_error)
   })
@@ -289,7 +416,9 @@ app_server <- function(input, output, session) {
     obj <- rv$obj
     if (is.null(obj)) return(div(class = "warn-box", "QCを確定してから「解析を実行」を押してください。"))
     n_cl <- if ("seurat_clusters" %in% colnames(obj[[]])) length(unique(obj$seurat_clusters)) else NA
-    div(class = "status-box", sprintf("%d 細胞、クラスタ数: %s", ncol(obj), ifelse(is.na(n_cl), "未実行", n_cl)))
+    red <- analysis_reduction(obj)
+    div(class = "status-box", sprintf("%d 細胞、クラスタ数: %s%s", ncol(obj), ifelse(is.na(n_cl), "未実行", n_cl),
+                                      if (red == "harmony") sprintf("、Harmonyで補正済み (列: %s)", obj@misc$pipeline$batch) else ""))
   })
 
   # keep selectors in sync with the current object
@@ -327,6 +456,32 @@ app_server <- function(input, output, session) {
     req(obj, "umap" %in% names(obj@reductions), input$pl_group_by %in% colnames(obj[[]]))
     cluster_plot(obj, group_by = input$pl_group_by, split_by = input$pl_split_by)
   })
+
+  # batch column choices: default to "batch" when several samples were loaded
+  observeEvent(rv$raw, {
+    cols <- discrete_columns(rv$raw)
+    multi <- length(unique(rv$raw$sample)) > 1
+    updateSelectInput(session, "pl_batch", choices = c("補正しない" = "", cols),
+                      selected = if (multi && "batch" %in% cols) "batch" else "")
+  })
+
+  output$pl_harmony_note <- renderUI({
+    if (!harmony_available()) div(class = "warn-box", style = "white-space: pre-wrap;", harmony_install_hint())
+    else div(class = "step-help", "サンプル間の技術的な差を補正します。条件 (WT/KO など) の列を選ぶと、条件間の本当の違いまで消してしまうので、通常は batch (= サンプル) を選んでください。")
+  })
+
+  output$pl_composition <- renderPlot({
+    obj <- rv$obj
+    req(obj, "seurat_clusters" %in% colnames(obj[[]]), "sample" %in% colnames(obj[[]]))
+    req(length(unique(obj$sample)) > 1)
+    df <- as.data.frame(table(cluster = obj$seurat_clusters, sample = obj$sample))
+    ggplot2::ggplot(df, ggplot2::aes(x = .data$cluster, y = .data$Freq, fill = .data$sample)) +
+      ggplot2::geom_col(position = "fill") +
+      ggplot2::labs(x = "Cluster", y = "Fraction of cells", fill = "Sample",
+                    title = "Samples per cluster") +
+      ggplot2::theme_minimal(base_size = 10) +
+      ggplot2::theme(legend.position = "bottom", legend.key.size = ggplot2::unit(0.3, "cm"))
+  }, res = 96)
 
   output$pl_elbow <- renderPlot({
     obj <- rv$obj
@@ -371,14 +526,15 @@ app_server <- function(input, output, session) {
         dir.create(wd, recursive = TRUE, showWarnings = FALSE)
         inp <- file.path(wd, "milk_input.csv")
         out <- file.path(wd, "milk.out")
-        milk_write_input(obj, inp, dims = input$milk_dims)
+        milk_write_input(obj, inp, reduction = analysis_reduction(obj), dims = input$milk_dims)
         incProgress(0.1)
         milk_run(cmd, inp, out, percentile = input$milk_percentile, metric = input$milk_metric,
                  linkage = input$milk_linkage, threads = input$milk_threads)
         incProgress(0.5)
         rv$milk <- milk_read(out)
         rv$milk_params <- list(dims = input$milk_dims, percentile = input$milk_percentile,
-                               metric = input$milk_metric, linkage = input$milk_linkage)
+                               metric = input$milk_metric, linkage = input$milk_linkage,
+                               reduction = analysis_reduction(obj))
         showNotification("MILKが完了しました。", type = "message")
       }, error = notify_error)
     })
@@ -472,7 +628,7 @@ app_server <- function(input, output, session) {
       c('milk <- seuratMilkGUI::milk_read("<MILK出力フォルダ>")',
         sprintf("obj$milk_group <- seuratMilkGUI::milk_assign(milk, colnames(obj), level = %d)", as.integer(input$milk_level)))
     } else {
-      milk_code(p$dims, p$percentile, p$metric, p$linkage, input$milk_level)
+      milk_code(p$dims, p$percentile, p$metric, p$linkage, input$milk_level, reduction = p$reduction)
     })
     showNotification(sprintf("milk_group と milk_L%d を保存しました。", input$milk_level), type = "message")
   })

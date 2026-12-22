@@ -6,9 +6,9 @@
 
 | タブ | 内容 |
 |---|---|
-| 1. 読み込み | Cell Rangerの出力ファイル(`barcodes.tsv.gz` / `features.tsv.gz` / `matrix.mtx.gz`)のアップロード、それらが入ったフォルダの指定、またはSeuratオブジェクト(`.rds`)の読み込み。`GSM123_A_matrix.mtx.gz` のような接頭辞付きのファイルや、サンプルごとのサブフォルダは、別々のサンプルとして読み込みます。 |
+| 1. 読み込み | サンプルを「リストに追加」で1つずつ、またはまとめて追加し、最後に「読み込む」で統合します。10xファイル(アップロード / フォルダ指定)と、Seuratオブジェクト(`.rds`、複数可)を混ぜられます。サンプル名と条件(WT / KOなど)を入力でき、それぞれ `sample`・`condition` 列に入ります。`.rds` からは生カウントだけを取り出し、QCからやり直します(`.rds` が1つだけのときは、解析結果を残したまま使うこともできます)。 |
 | 2. QC | 検出遺伝子数・UMI数・ミトコンドリア%のヒストグラムを左右にドラッグすると、その範囲が閾値になります。残る細胞数はその場で更新されます。中央値±n MADの推奨値ボタンがあり、閾値はサンプルごとにも全サンプル共通にも設定できます。 |
-| 3. 解析 | 正規化(LogNormalize / SCTransform)→ PCA → クラスタリング → UMAP。解像度・主成分の数・近傍の数(k)だけを変えた再クラスタリングもすぐ実行できます。 |
+| 3. 解析 | 正規化(LogNormalize / SCTransform)→ PCA →(複数サンプルではHarmonyでバッチ補正)→ クラスタリング → UMAP。クラスタごとのサンプルの割合も表示します。解像度・主成分の数・近傍の数(k)だけを変えた再クラスタリングもすぐ実行できます。 |
 | 4. 設定の探索 | 主成分の数・k・解像度の組み合わせを総当たりで評価し、候補を順位付けして表示します(下記)。選んだ設定はクリック1つで適用できます。 |
 | 5. 細胞型の推定 | マウスのマーカー遺伝子セットから、クラスタごとに細胞型の候補と確信度を出します(下記)。SingleR + ImmGenによる参照データでの推定も並べて表示できます。結果は注釈表に反映して修正できます。 |
 | 6. サブクラスタリング | 選んだクラスタ(細胞型)だけを取り出し、高変動遺伝子・PCAから計算し直して細かく分けます。クラスタリングはSeurat(解像度を指定)か、CHOIR(統計的に区別できる所まで分ける)を選べます。サブセットに切り替えると、他のタブがすべてそのサブセットに対して動き、「全体に戻る」で結果が `subcluster` 列に書き戻されます。 |
@@ -78,6 +78,17 @@ MILKのビルド済み実行ファイルはLinux用だけなので、Windowsで�
 
 Seurat v5でも動くように書いていますが(複数サンプルのレイヤーは自動で `JoinLayers` します)、v5での確認はまだです。不具合があればIssueで知らせてください。
 
+## 複数サンプルの統合
+
+1. 「1. 読み込み」で全サンプルをリストに追加し、条件を入力して「読み込む」を押します。
+2. 「2. QC」で「全サンプルに同じ閾値を使う」を外すと、サンプルごとに閾値を決められます。
+3. 「3. 解析」の「バッチ補正 (Harmony) に使う列」は、複数サンプルのときは既定で `batch`(= サンプル)になります。補正後の座標(`harmony`)は、クラスタリング・UMAP・設定の探索・MILK・サブクラスタリング(サブセット内で再度補正)・CHOIR(CHOIR内蔵のHarmony)に使われます。
+
+- 手法:Harmony(Korsunsky et al., *Nat Methods* 2019)。統合手法の比較(Tran et al., *Genome Biol* 2020)で、精度と速さのバランスが良いと評価されています。`install.packages("harmony")` で入ります。
+- **条件(WT / KO)の列で補正しないでください**。条件間の本当の違いまで消えてしまいます。
+- `.rds` 内のユーザーのメタデータ(`cell_type` など)は、`orig_` を付けて残します。QC値・クラスタ・推定結果など、計算し直す列は引き継ぎません。
+- 検証:Tabula Muris(FACS)の肺を雄・雌の2つの `.rds` に分け、雌側に人工的なバッチ効果(読み取り深度を35%に下げ、10%の遺伝子に偏りを付与)を加えて統合しました。最近傍30細胞のうち別サンプルの細胞の割合は、補正なしの0.21からHarmonyで0.36に上がりました(完全に混ざった場合は0.50)。専門家のラベルとの一致度(ARI)は0.389 → 0.384で、細胞型の分離はほぼ保たれました。
+
 ## 設定の探索(4. 設定の探索)
 
 [scBOA](https://github.com/QiangSu/scBOA)と同じく、主成分の数・近傍の数・解像度を探索します。ただし、正解ラベルのないデータで「最適」は決められないので、自動で決めずに、**指標を並べて候補を示し、最終的には人が選ぶ**形にしています。
@@ -118,8 +129,10 @@ Seurat v5でも動くように書いていますが(複数サンプルのレイ�
 |---|---|---|---|
 | サブクラスタリング(統計的な分割) | [CHOIR](https://github.com/corceslab/CHOIR) | Sant et al., *Nature Genetics* 2025 | `install.packages(c("remotes","BiocManager"))` → `remotes::install_github("corceslab/CHOIR", ref = "main", repos = BiocManager::repositories(), upgrade = "never")` |
 | 参照データでの細胞型推定 | [SingleR](https://bioconductor.org/packages/SingleR/) + celldex(ImmGen / MouseRNAseq) | Aran et al., *Nat Immunol* 2019 | `BiocManager::install(c("SingleR", "celldex"))` |
+| バッチ補正 | [harmony](https://github.com/immunogenomics/harmony) | Korsunsky et al., *Nat Methods* 2019 | `install.packages("harmony")` |
 | 細胞間相互作用 | [CellChat v2](https://github.com/jinworks/CellChat) | Jin et al., *Nat Commun* 2021; *Nat Protoc* 2024 | `BiocManager::install(c("BiocNeighbors", "ComplexHeatmap"))` → `remotes::install_github("jinworks/CellChat")` |
 
+- WindowsではCHOIRの並列計算が使えないため(CHOIRが内部で `parallel::mclapply` を使うため)、並列数は自動で1になります。
 - CellChatは `presto` があると速くなります(`remotes::install_github("immunogenomics/presto")`)。なくても動きます。
 - SingleRの参照データ(ImmGen)は、初回の実行時にインターネットからダウンロードされます。
 - サブセットの中で細胞型を推定するときは、マーカーのスコアを全細胞を基準に計算します。サブセットだけを基準にすると、大分類の判定が崩れるためです。

@@ -77,7 +77,7 @@ param_search <- function(obj, dims_grid = c(10, 20, 30, 40), k_grid = c(10, 20, 
   if (!"pca" %in% names(obj@reductions)) stop("PCA がありません。先に「3. 解析」を実行してください。")
   set.seed(seed)
   if (ncol(obj) > max_cells) obj <- obj[, sample(colnames(obj), max_cells)]
-  pca <- SeuratObject::Embeddings(obj, "pca")
+  pca <- SeuratObject::Embeddings(obj, analysis_reduction(obj))
   dims_grid <- sort(unique(pmin(dims_grid, ncol(pca))))
   cells <- colnames(obj)
 
@@ -127,7 +127,7 @@ param_search <- function(obj, dims_grid = c(10, 20, 30, 40), k_grid = c(10, 20, 
 #' Stability of selected parameter sets: re-cluster random 80% subsets and
 #' compare with the full clustering (adjusted Rand index; 1 = identical).
 cluster_stability <- function(obj, candidates, n_boot = 5, frac = 0.8, seed = 42, progress = NULL) {
-  pca <- SeuratObject::Embeddings(obj, "pca")
+  pca <- SeuratObject::Embeddings(obj, analysis_reduction(obj))
   cells <- attr(candidates, "cells")
   if (is.null(cells)) cells <- colnames(obj)
   pca <- pca[cells, , drop = FALSE]
@@ -151,7 +151,7 @@ cluster_stability <- function(obj, candidates, n_boot = 5, frac = 0.8, seed = 42
 
 #' Cluster tree across resolutions (clustree-style) for fixed dims / k.
 resolution_tree <- function(obj, dims, k, res_grid, seed = 42, min_prop = 0.1) {
-  pca <- SeuratObject::Embeddings(obj, "pca")[, seq_len(dims), drop = FALSE]
+  pca <- SeuratObject::Embeddings(obj, analysis_reduction(obj))[, seq_len(dims), drop = FALSE]
   g <- Seurat::FindNeighbors(pca, k.param = k, verbose = FALSE)$snn
   cl <- Seurat::FindClusters(g, resolution = res_grid, random.seed = seed, verbose = FALSE)
   res_grid <- sort(res_grid)

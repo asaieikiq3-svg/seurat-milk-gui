@@ -9,7 +9,7 @@ app_ui <- function() {
     .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.3.0",
+    title = "Seurat × MILK GUI v0.4.0",
     id = "main_tabs",
     header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
@@ -18,34 +18,44 @@ app_ui <- function() {
       "1. 読み込み", value = "load",
       sidebarLayout(
         sidebarPanel(
-          radioButtons("load_mode", "データの種類",
+          div(class = "step-help", "サンプルを1つずつ(または まとめて)リストに追加し、最後に「読み込む」を押します。10xファイルと .rds を混ぜて統合することもできます。"),
+          radioButtons("load_mode", "追加するデータ",
                        c("10xファイルをアップロード (.gz 可)" = "upload",
                          "10xファイルのあるフォルダを指定" = "dir",
-                         "Seuratオブジェクト (.rds)" = "rds")),
+                         "Seuratオブジェクト (.rds) をアップロード" = "rds",
+                         "Seuratオブジェクト (.rds) のパスを指定" = "rds_path")),
           conditionalPanel(
             "input.load_mode == 'upload'",
             fileInput("tenx_files", "barcodes / features / matrix を選択 (複数サンプル可)",
                       multiple = TRUE, accept = c(".gz", ".tsv", ".mtx")),
-            div(class = "step-help", "複数サンプルは「サンプル名_barcodes.tsv.gz」のように接頭辞で区別します。")
+            div(class = "step-help", "1回の選択に複数サンプルを含める場合は「サンプル名_barcodes.tsv.gz」のように接頭辞で区別します。接頭辞がない場合は、1サンプルずつ選んで追加してください。")
           ),
           conditionalPanel(
             "input.load_mode == 'dir'",
             textInput("tenx_dir", "フォルダのパス", placeholder = "C:/data/project1"),
-            div(class = "step-help", "サブフォルダごとに別サンプルとして読み込みます。")
+            div(class = "step-help", "サブフォルダごとに別サンプルとして追加します。")
           ),
           conditionalPanel(
             "input.load_mode == 'rds'",
-            fileInput("rds_file", ".rds ファイルを選択", accept = ".rds"),
-            textInput("rds_path", "または .rds のパス", placeholder = "C:/data/obj.rds")
+            fileInput("rds_file", ".rds ファイルを選択 (複数可)", accept = ".rds", multiple = TRUE)
           ),
           conditionalPanel(
-            "input.load_mode != 'rds'",
-            numericInput("min_cells", "遺伝子を残す最小細胞数 (min.cells)", 3, min = 0),
-            numericInput("min_features", "細胞を残す最小遺伝子数 (min.features)", 200, min = 0)
+            "input.load_mode == 'rds_path'",
+            textAreaInput("rds_paths", ".rds のパス (1行に1つ)", rows = 3, placeholder = "C:/data/WT.rds\nC:/data/KO.rds")
           ),
+          actionButton("add_btn", "リストに追加"),
+          hr(),
+          numericInput("min_cells", "遺伝子を残す最小細胞数 (min.cells)", 3, min = 0),
+          numericInput("min_features", "細胞を残す最小遺伝子数 (min.features)", 200, min = 0),
+          checkboxInput("keep_processed", ".rds が1つだけのときは、解析結果を残したまま使う (QC・解析を省略)", TRUE),
           actionButton("load_btn", "読み込む", class = "btn-primary")
         ),
         mainPanel(
+          h4("読み込むサンプル"),
+          div(class = "step-help", "サンプル名と条件 (例: WT / KO) を入力できます。条件は condition 列に入ります。"),
+          uiOutput("sample_editor"),
+          actionButton("clear_btn", "リストを空にする"),
+          hr(),
           uiOutput("load_status"),
           tableOutput("load_samples_table")
         )
@@ -111,6 +121,10 @@ app_ui <- function() {
           numericInput("pl_dims", "使う主成分の数", 30, min = 2, max = 100),
           numericInput("pl_k", "近傍の数 (k)", 20, min = 5, max = 100),
           numericInput("pl_res", "クラスタリングの解像度", 0.5, min = 0.05, max = 5, step = 0.1),
+          selectInput("pl_batch", "バッチ補正 (Harmony) に使う列", choices = c("補正しない" = "")),
+          conditionalPanel("input.pl_batch != ''",
+                           numericInput("pl_theta", "補正の強さ (theta)", 2, min = 0, max = 10, step = 0.5),
+                           uiOutput("pl_harmony_note")),
           actionButton("pl_run", "解析を実行", class = "btn-primary"),
           br(), br(),
           actionButton("pl_recluster", "解像度・主成分数・kだけ変えて再クラスタリング"),
@@ -124,7 +138,7 @@ app_ui <- function() {
           uiOutput("pl_status"),
           fluidRow(
             column(8, plotOutput("pl_umap", height = 520)),
-            column(4, plotOutput("pl_elbow", height = 300))
+            column(4, plotOutput("pl_elbow", height = 260), plotOutput("pl_composition", height = 300))
           )
         )
       )

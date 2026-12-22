@@ -210,9 +210,9 @@ milk_tree_plot <- function(milk, cells, min_level, values = NULL, labels = NULL,
     ggplot2::theme_void(base_size = 12)
 }
 
-milk_code <- function(dims, percentile, metric, linkage, level) {
+milk_code <- function(dims, percentile, metric, linkage, level, reduction = "pca") {
   c(
-    sprintf('write.table(Embeddings(obj, "pca")[, 1:%d], "milk_input.csv", sep = ",", col.names = FALSE, quote = FALSE)', as.integer(dims)),
+    sprintf('write.table(Embeddings(obj, "%s")[, 1:%d], "milk_input.csv", sep = ",", col.names = FALSE, quote = FALSE)', reduction, as.integer(dims)),
     sprintf('system2("milk", c("-i", "milk_input.csv", "-o", "milk.out", "-t", "%s", "-m", "%s", "--linkage", "%s", "--force-overwrite"))',
             format(percentile), metric, linkage),
     "# MILKの木を反復 level で切って細胞をグループ化 (seuratMilkGUI::milk_read / milk_assign)",

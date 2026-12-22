@@ -26,7 +26,10 @@ server_subcluster <- function(input, output, session, rv, add_script) {
 
   output$sc_choir_note <- renderUI({
     if (!choir_available()) div(class = "warn-box", style = "white-space: pre-wrap; font-size: 90%;", choir_install_hint())
-    else div(class = "step-help", "CHOIRは細胞数によっては数十分以上かかります。")
+    else tagList(
+      div(class = "step-help", "CHOIRは細胞数によっては数十分以上かかります。"),
+      if (.Platform$OS.type == "windows") div(class = "warn-box", "WindowsではCHOIRの並列計算が使えないため、並列数は1で実行します。")
+    )
   })
 
   observeEvent(input$sc_run, {
@@ -54,7 +57,8 @@ server_subcluster <- function(input, output, session, rv, add_script) {
         rv$sub_preview <- list(obj = sub, name = name, group_by = input$sc_group_by, groups = input$sc_groups,
                                code = subcluster_code(input$sc_group_by, input$sc_groups, input$sc_norm,
                                                       input$sc_nfeatures, input$sc_dims, input$sc_res,
-                                                      input$sc_k, input$sc_method, input$sc_alpha))
+                                                      input$sc_k, input$sc_method, input$sc_alpha,
+                                                      batch = obj@misc$pipeline$batch))
       }, error = notify_error)
     })
   })

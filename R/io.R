@@ -79,6 +79,75 @@ read_10x_files <- function(matrix, features, barcodes) {
   m
 }
 
+# Columns computed by Seurat / this app; they are recomputed after merging.
+.derived_meta <- function(cols) {
+  grepl("^(nCount_|nFeature_|percent\\.mt$|seurat_clusters$|ident$|.*_snn_res\\.|predicted_type|singler_label|milk_|subcluster$|choir_|CHOIR_)", cols)
+}
+
+#' Raw counts and metadata of one Seurat object saved as .rds.
+#'
+#' Only the RNA counts are kept (normalisation, reductions and integration are
+#' redone after merging). Sample names: `name`, or `name_<orig.ident>` when the
+#' object already holds several samples.
+read_rds_counts <- function(path, name) {
+  obj <- readRDS(path)
+  if (!methods::is(obj, "Seurat")) stop(sprintf("%s: Seurat オブジェクトではありません。", basename(path)))
+  assay <- if ("RNA" %in% SeuratObject::Assays(obj)) "RNA" else SeuratObject::DefaultAssay(obj)
+  SeuratObject::DefaultAssay(obj) <- assay
+  obj <- join_layers_if_needed(obj)
+  counts <- if (exists("LayerData", envir = asNamespace("SeuratObject"))) {
+    SeuratObject::LayerData(obj, assay = assay, layer = "counts")
+  } else {
+    SeuratObject::GetAssayData(obj, assay = assay, slot = "counts")
+  }
+  if (is.null(counts) || nrow(counts) == 0 || sum(counts) == 0) {
+    stop(sprintf("%s: RNA の生カウント (counts) が入っていません。", basename(path)))
+  }
+  meta <- obj[[]]
+  inner <- if ("sample" %in% names(meta)) as.character(meta$sample) else as.character(meta$orig.ident)
+  multi <- length(unique(inner)) > 1
+  sample <- if (multi) paste(name, inner, sep = "_") else rep(name, ncol(obj))
+  keep <- names(meta)[!.derived_meta(names(meta)) & !names(meta) %in% c("sample", "orig.ident")]
+  extra <- meta[, keep, drop = FALSE]
+  if (ncol(extra)) names(extra) <- paste0("orig_", names(extra))
+  list(counts = counts, sample = sample, meta = extra)
+}
+
+#' Combine 10x samples and several .rds files into one unprocessed object.
+#'
+#' @param tenx Output of [group_10x_files()] or NULL.
+#' @param rds Named character vector of .rds paths (names = sample names).
+#' @return A Seurat object with raw counts, `sample` and `orig_*` metadata.
+combine_inputs <- function(tenx = NULL, rds = NULL, min_cells = 3, min_features = 200) {
+  all_names <- c(names(tenx), names(rds))
+  if (anyDuplicated(all_names)) {
+    stop(sprintf("サンプル名が重複しています: %s", paste(unique(all_names[duplicated(all_names)]), collapse = ", ")))
+  }
+  parts <- list()
+  for (s in names(tenx)) {
+    f <- tenx[[s]]
+    parts[[s]] <- list(counts = read_10x_files(f$matrix, f$features, f$barcodes),
+                       sample = NULL, meta = NULL)
+  }
+  for (s in names(rds)) parts[[s]] <- read_rds_counts(rds[[s]], s)
+  if (length(parts) == 0) stop("読み込むデータが指定されていません。")
+  objs <- lapply(names(parts), function(s) {
+    p <- parts[[s]]
+    o <- Seurat::CreateSeuratObject(p$counts, project = s, min.cells = min_cells, min.features = min_features)
+    o$sample <- if (is.null(p$sample)) s else p$sample[match(colnames(o), colnames(p$counts))]
+    if (!is.null(p$meta) && ncol(p$meta)) {
+      for (col in names(p$meta)) o[[col]] <- p$meta[colnames(o), col]
+    }
+    o
+  })
+  obj <- if (length(objs) == 1) objs[[1]] else merge(objs[[1]], objs[-1], add.cell.ids = names(parts))
+  obj <- join_layers_if_needed(obj)
+  obj$orig.ident <- obj$sample
+  obj$batch <- obj$sample
+  obj$condition <- obj$sample
+  obj
+}
+
 #' Load one or more samples into a single Seurat object.
 #'
 #' @param tenx Output of [group_10x_files()] (may be NULL).

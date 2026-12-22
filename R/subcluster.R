@@ -34,11 +34,16 @@ subcluster <- function(obj, cells, parent_label = NULL, method = c("LogNormalize
   sub@misc$parent_label <- parent_label
   dims <- min(dims, length(cells) - 2)
   k <- min(k, length(cells) - 1)
+  # If the parent was batch-corrected, correct again inside the subset.
+  batch <- obj@misc$pipeline$batch
   sub <- run_pipeline(sub, method = method, nfeatures = nfeatures, dims = dims,
-                      resolution = resolution, k = k, seed = seed, progress = progress)
+                      resolution = resolution, k = k, seed = seed, batch = batch,
+                      harmony_theta = if (is.null(obj@misc$pipeline$harmony_theta)) 2 else obj@misc$pipeline$harmony_theta,
+                      progress = progress)
   if (method_cluster == "choir") {
     if (is.function(progress)) progress("CHOIR")
-    sub <- run_choir(sub, alpha = choir_alpha, n_cores = n_cores)
+    sub <- run_choir(sub, alpha = choir_alpha, n_cores = n_cores,
+                     batch = if (needs_integration(sub, batch)) batch else NULL)
   }
   sub
 }
@@ -78,12 +83,17 @@ choir_available <- function() requireNamespace("CHOIR", quietly = TRUE)
 #' CHOIR over-clusters first and then merges clusters that a random-forest
 #' classifier cannot tell apart (permutation test at level `alpha`). The final
 #' labels are copied to `seurat_clusters` so the rest of the app uses them.
-run_choir <- function(obj, alpha = 0.05, n_cores = 1) {
+run_choir <- function(obj, alpha = 0.05, n_cores = 1, batch = NULL) {
   if (!choir_available()) stop(choir_install_hint())
+  # CHOIR parallelises with parallel::mclapply, which cannot fork on Windows
+  # (mc.cores > 1 is an error there).
+  n_cores <- effective_cores(n_cores)
+  bc <- if (is.null(batch)) list(batch_correction_method = "none") else
+    list(batch_correction_method = "Harmony", batch_labels = batch)
   # CHOIR builds its own reductions; it expects log-normalised data, which
   # run_pipeline() has already put in the RNA assay.
-  obj <- CHOIR::CHOIR(obj, alpha = alpha, n_cores = n_cores, normalization_method = "none",
-                      use_assay = "RNA", use_slot = "data")
+  obj <- do.call(CHOIR::CHOIR, c(list(obj, alpha = alpha, n_cores = n_cores, normalization_method = "none",
+                                      use_assay = "RNA", use_slot = "data"), bc))
   col <- paste0("CHOIR_clusters_", alpha)
   if (!col %in% colnames(obj[[]])) col <- grep("^CHOIR_clusters", colnames(obj[[]]), value = TRUE)[1]
   if (is.na(col)) stop("CHOIRの結果の列 (CHOIR_clusters_*) が見つかりません。")
@@ -99,10 +109,16 @@ choir_install_hint <- function() {
          'remotes::install_github("corceslab/CHOIR", ref = "main", repos = BiocManager::repositories(), upgrade = "never")')
 }
 
-subcluster_code <- function(group_by, groups, method, nfeatures, dims, resolution, k, method_cluster, alpha) {
+subcluster_code <- function(group_by, groups, method, nfeatures, dims, resolution, k, method_cluster, alpha, batch = NULL) {
   c(sprintf('sub <- subset(obj, cells = colnames(obj)[obj$%s %%in%% c(%s)])',
             group_by, paste0('"', groups, '"', collapse = ", ")),
     'DefaultAssay(sub) <- "RNA"',
-    pipeline_code(method, nfeatures, dims, resolution, k) |> gsub(pattern = "\\bobj\\b", replacement = "sub"),
+    pipeline_code(method, nfeatures, dims, resolution, k, batch = batch) |> gsub(pattern = "\\bobj\\b", replacement = "sub"),
     if (method_cluster == "choir") sprintf("sub <- CHOIR::CHOIR(sub, alpha = %s)", alpha))
+}
+
+#' Number of cores CHOIR can actually use on this OS.
+effective_cores <- function(n_cores, os = .Platform$OS.type) {
+  n_cores <- max(1L, as.integer(n_cores))
+  if (identical(os, "windows")) 1L else n_cores
 }

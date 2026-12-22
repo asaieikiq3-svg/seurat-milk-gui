@@ -239,7 +239,7 @@ server_search <- function(input, output, session, rv, add_script) {
         updateNumericInput(session, "pl_dims", value = p$dims)
         updateNumericInput(session, "pl_k", value = p$k)
         updateNumericInput(session, "pl_res", value = p$resolution)
-        lines <- recluster_code(p$dims, p$resolution, p$k)
+        lines <- recluster_code(p$dims, p$resolution, p$k, reduction = analysis_reduction(obj))
         add_script("探索で選んだ設定を適用", if (redo_umap) lines else lines[1:2])
         showNotification(sprintf("主成分 %d、k %d、解像度 %s を適用しました (%d クラスタ)。クラスタが変わったので、細胞型の推定はやり直してください。",
                                  p$dims, p$k, format(p$resolution), p$n_clusters), type = "message", duration = 10)
