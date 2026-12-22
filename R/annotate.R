@@ -44,7 +44,15 @@ filter_marker_db <- function(db, tissues = NULL) {
 #'
 #' @return list(scores = cells x sets matrix, db = sets actually scored,
 #'   dropped = labels skipped because fewer than `min_genes` genes were found)
-score_marker_sets <- function(obj, db, min_genes = 2, seed = 1) {
+score_marker_sets <- function(obj, db, min_genes = 2, seed = 1, background = NULL) {
+  # Module scores are relative to the other cells in the object. For a subset
+  # (e.g. only fibroblasts) score against the full data so that compartment
+  # scores stay meaningful, then keep the subset's cells.
+  cells <- colnames(obj)
+  if (!is.null(background)) {
+    if (!all(cells %in% colnames(background))) stop("サブセットの細胞が元のデータに含まれていません。")
+    obj <- background
+  }
   genes <- rownames(obj)
   found <- lapply(db$gene_list, function(g) match_genes(g, genes)$found)
   ok <- lengths(found) >= min_genes
@@ -55,7 +63,7 @@ score_marker_sets <- function(obj, db, min_genes = 2, seed = 1) {
   tmp <- suppressWarnings(Seurat::AddModuleScore(obj, features = found, name = "SMGscore",
                                                  seed = seed, search = FALSE))
   cols <- paste0("SMGscore", seq_along(found))
-  sc <- as.matrix(tmp[[]][, cols, drop = FALSE])
+  sc <- as.matrix(tmp[[]][cells, cols, drop = FALSE])
   colnames(sc) <- db$label
   db$genes_used <- vapply(found, paste, character(1), collapse = " ")
   list(scores = sc, db = db, dropped = dropped)
@@ -125,10 +133,10 @@ label_cells <- function(scored, min_score = 0.1) {
 }
 
 #' Convenience wrapper used by the app.
-predict_cell_types <- function(obj, groups, tissues = NULL, db = NULL, min_margin = 0.05) {
+predict_cell_types <- function(obj, groups, tissues = NULL, db = NULL, min_margin = 0.05, background = NULL) {
   if (is.null(db)) db <- load_marker_db()
   db <- filter_marker_db(db, tissues)
-  scored <- score_marker_sets(obj, db)
+  scored <- score_marker_sets(obj, db, background = background)
   list(
     clusters = label_groups(scored, groups, min_margin = min_margin),
     cells = label_cells(scored),

@@ -6,11 +6,12 @@ app_ui <- function() {
     .warn-box { background: #fff6e5; border-left: 4px solid #E69F00; padding: 8px 12px; margin: 8px 0; }
     .well { background: #fafbfc; }
     .qc-row { border-bottom: 1px solid #eee; padding-bottom: 6px; margin-bottom: 6px; }
+    .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.2.0",
+    title = "Seurat × MILK GUI v0.3.0",
     id = "main_tabs",
-    header = tags$head(tags$style(HTML(css))),
+    header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
     # 1. Load -----------------------------------------------------------------
     tabPanel(
@@ -175,13 +176,21 @@ app_ui <- function() {
       sidebarLayout(
         sidebarPanel(
           width = 3,
-          div(class = "step-help", "マウスのマーカー遺伝子セットのスコアから、クラスタごとに細胞型の候補を出します。結果は「8. マーカー・注釈」で確認・修正してください。"),
+          div(class = "step-help", "マウスのマーカー遺伝子セットのスコアから、クラスタごとに細胞型の候補を出します。結果は「9. マーカー・注釈」で確認・修正してください。"),
           checkboxGroupInput("ct_tissues", "組織", choices = tissue_keywords, selected = tissue_keywords),
           selectInput("ct_group_by", "グループ", choices = "seurat_clusters"),
           numericInput("ct_margin", "確信度「高」とする差の下限", 0.05, min = 0, step = 0.01),
           fileInput("ct_db_file", "独自のマーカー表 (CSV, 任意)", accept = ".csv"),
           downloadLink("ct_db_download", "同梱のマーカー表をダウンロード (編集の雛形)"),
           br(), br(),
+          hr(),
+          checkboxInput("ct_singler", "SingleR (参照データ) でも推定する", FALSE),
+          conditionalPanel(
+            "input.ct_singler",
+            selectInput("ct_singler_ref", "参照データ", singler_references),
+            radioButtons("ct_singler_level", "ラベルの細かさ", c("詳細 (label.fine)" = "label.fine", "大分類 (label.main)" = "label.main"), inline = TRUE),
+            uiOutput("ct_singler_note")
+          ),
           actionButton("ct_run", "細胞型を推定", class = "btn-primary"),
           hr(),
           actionButton("ct_to_annot", "推定を注釈表に反映")
@@ -198,9 +207,49 @@ app_ui <- function() {
       )
     ),
 
+    # 6. Sub-clustering ---------------------------------------------------------
+    tabPanel(
+      "6. サブクラスタリング", value = "subcluster",
+      sidebarLayout(
+        sidebarPanel(
+          width = 3,
+          div(class = "step-help", "選んだクラスタ(細胞型)だけを取り出し、高変動遺伝子・PCAから計算し直して細かく分けます。"),
+          selectInput("sc_group_by", "グループの列", choices = "seurat_clusters"),
+          selectizeInput("sc_groups", "取り出すグループ (複数可)", choices = NULL, multiple = TRUE),
+          textInput("sc_name", "サブセットの名前", placeholder = "例: Fibroblast"),
+          radioButtons("sc_norm", "正規化", c("LogNormalize" = "LogNormalize", "SCTransform" = "SCT"), inline = TRUE),
+          numericInput("sc_nfeatures", "高変動遺伝子の数", 2000, min = 200, step = 500),
+          fluidRow(column(6, numericInput("sc_dims", "主成分の数", 20, min = 2, max = 100)),
+                   column(6, numericInput("sc_k", "近傍の数 (k)", 20, min = 5, max = 100))),
+          radioButtons("sc_method", "クラスタリング",
+                       c("Seurat (解像度を指定)" = "seurat", "CHOIR (統計的に区別できる所まで分ける)" = "choir")),
+          conditionalPanel("input.sc_method == 'seurat'",
+                           numericInput("sc_res", "解像度", 0.5, min = 0.05, max = 5, step = 0.1)),
+          conditionalPanel("input.sc_method == 'choir'",
+                           uiOutput("sc_choir_note"),
+                           fluidRow(column(6, numericInput("sc_alpha", "有意水準 (alpha)", 0.05, min = 0.001, max = 0.2, step = 0.01)),
+                                    column(6, numericInput("sc_cores", "並列数", 1, min = 1, max = 64)))),
+          actionButton("sc_run", "サブクラスタリングを実行", class = "btn-primary"),
+          hr(),
+          actionButton("sc_enter", "このサブセットに切り替えて詳しく解析", class = "btn-success"),
+          div(class = "step-help", "切り替えると、他のタブ(設定の探索・細胞型の推定・マーカー・細胞間相互作用など)がサブセットに対して動きます。画面上部の「全体に戻る」で元に戻り、サブクラスタの結果は subcluster 列に書き戻されます。")
+        ),
+        mainPanel(
+          width = 9,
+          uiOutput("sc_status"),
+          fluidRow(
+            column(6, plotOutput("sc_parent_umap", height = 460)),
+            column(6, plotOutput("sc_umap", height = 460))
+          ),
+          h4("元のクラスタとの対応 (細胞数)"),
+          tableOutput("sc_crosstab")
+        )
+      )
+    ),
+
     # 4. MILK -----------------------------------------------------------------
     tabPanel(
-      "6. MILK", value = "milk",
+      "7. MILK", value = "milk",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -244,7 +293,7 @@ app_ui <- function() {
 
     # 5. Gene visualisation -----------------------------------------------------
     tabPanel(
-      "7. 遺伝子の可視化", value = "genes",
+      "8. 遺伝子の可視化", value = "genes",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -294,7 +343,7 @@ app_ui <- function() {
 
     # 6. Markers & annotation ----------------------------------------------------
     tabPanel(
-      "8. マーカー・注釈", value = "markers",
+      "9. マーカー・注釈", value = "markers",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -322,9 +371,44 @@ app_ui <- function() {
       )
     ),
 
+    # 10. Cell-cell communication ----------------------------------------------
+    tabPanel(
+      "10. 細胞間相互作用", value = "cci",
+      sidebarLayout(
+        sidebarPanel(
+          width = 3,
+          div(class = "step-help", "CellChat v2 で、リガンドと受容体の発現から細胞グループ間のシグナルを推定します (マウスのデータベース)。"),
+          uiOutput("cc_install_note"),
+          selectInput("cc_group_by", "細胞グループの列", choices = "seurat_clusters"),
+          checkboxGroupInput("cc_categories", "使う相互作用の種類", cellchat_db_categories,
+                             selected = cellchat_db_categories[1:3]),
+          numericInput("cc_min_cells", "グループの最小細胞数", 10, min = 3),
+          actionButton("cc_run", "CellChat を実行", class = "btn-primary"),
+          div(class = "step-help", "数千細胞・十数グループで数分かかります。"),
+          hr(),
+          selectInput("cc_pathway", "パスウェイ", choices = c("全体" = "")),
+          radioButtons("cc_measure", "全体の図", c("相互作用の強さ" = "weight", "相互作用の数" = "count"), inline = TRUE),
+          selectizeInput("cc_sources", "送り手 (空欄 = すべて)", choices = NULL, multiple = TRUE),
+          selectizeInput("cc_targets", "受け手 (空欄 = すべて)", choices = NULL, multiple = TRUE),
+          hr(),
+          downloadButton("cc_dl_table", "リガンド-受容体の表 (.csv)"),
+          downloadButton("cc_dl_obj", "CellChatオブジェクト (.rds)")
+        ),
+        mainPanel(
+          width = 9,
+          uiOutput("cc_status"),
+          fluidRow(
+            column(6, plotOutput("cc_circle", height = 520)),
+            column(6, plotOutput("cc_bubble", height = 520))
+          ),
+          DT::DTOutput("cc_table")
+        )
+      )
+    ),
+
     # 7. Export -----------------------------------------------------------------
     tabPanel(
-      "9. 保存", value = "export",
+      "11. 保存", value = "export",
       fluidPage(
         h4("結果の保存"),
         downloadButton("dl_rds", "Seuratオブジェクト (.rds)"),

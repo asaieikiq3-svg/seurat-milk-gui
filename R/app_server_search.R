@@ -27,8 +27,16 @@ server_celltype <- function(input, output, session, rv, add_script) {
     withProgress(message = "細胞型を推定中...", value = 0.3, {
       tryCatch({
         groups <- obj[[input$ct_group_by, drop = TRUE]]
-        res <- predict_cell_types(obj, groups, tissues = input$ct_tissues, db = db, min_margin = input$ct_margin)
+        bg <- if (length(rv$focus_stack)) full_object(rv) else NULL
+        res <- predict_cell_types(obj, groups, tissues = input$ct_tissues, db = db,
+                                  min_margin = input$ct_margin, background = bg)
         res$group_by <- input$ct_group_by
+        if (isTRUE(input$ct_singler)) {
+          if (!singler_available()) stop(singler_install_hint())
+          incProgress(0.3, detail = "SingleR (参照データの読み込みと判定)")
+          res <- add_singler_result(res, obj, groups, input$ct_singler_ref, input$ct_singler_level)
+          obj$singler_label <- res$singler$cells$pruned
+        }
         rv$celltype <- res
         lab <- res$clusters$label[match(as.character(groups), res$clusters$group)]
         obj$predicted_type <- lab
@@ -39,7 +47,11 @@ server_celltype <- function(input, output, session, rv, add_script) {
           sprintf('pred <- seuratMilkGUI::predict_cell_types(obj, obj$%s, tissues = c(%s), min_margin = %s)',
                   input$ct_group_by, tissues, input$ct_margin),
           sprintf('obj$predicted_type <- pred$clusters$label[match(as.character(obj$%s), pred$clusters$group)]', input$ct_group_by),
-          "obj$predicted_type_cell <- unname(pred$cells[colnames(obj)])"))
+          "obj$predicted_type_cell <- unname(pred$cells[colnames(obj)])",
+          if (isTRUE(input$ct_singler)) c(
+            sprintf('ref <- celldex::%s()', if (input$ct_singler_ref == "ImmGen") "ImmGenData" else "MouseRNAseqData"),
+            sprintf('sr <- SingleR::SingleR(test = GetAssayData(obj, layer = "data"), ref = ref, labels = ref$%s)', input$ct_singler_level),
+            "obj$singler_label <- sr$pruned.labels")))
       }, error = notify_error)
     })
   })
@@ -48,8 +60,8 @@ server_celltype <- function(input, output, session, rv, add_script) {
     res <- rv$celltype
     if (is.null(res)) return(div(class = "step-help", "組織を選んで「細胞型を推定」を押してください。"))
     n_low <- sum(res$clusters$confidence == "低")
-    msg <- sprintf("%d グループを推定しました (確信度「低」: %d)。メタデータ predicted_type (グループ単位) と predicted_type_cell (細胞単位) に保存済みです。",
-                   nrow(res$clusters), n_low)
+    msg <- sprintf("%d グループを推定しました (確信度「低」: %d)。メタデータ predicted_type (グループ単位) と predicted_type_cell (細胞単位)%s に保存済みです。",
+                   nrow(res$clusters), n_low, if (!is.null(res$singler)) "、singler_label (SingleR、細胞単位)" else "")
     dropped <- res$scored$dropped
     tagList(
       div(class = "status-box", msg),
@@ -61,7 +73,12 @@ server_celltype <- function(input, output, session, rv, add_script) {
     res <- rv$celltype
     req(res)
     tab <- res$clusters[, c("group", "n_cells", "compartment", "label", "confidence", "margin", "candidates")]
-    names(tab) <- c("グループ", "細胞数", "大分類", "推定", "確信度", "差", "候補 (スコア)")
+    names(tab) <- c("グループ", "細胞数", "大分類", "推定 (マーカー)", "確信度", "差", "候補 (スコア)")
+    if ("singler" %in% names(res$clusters)) {
+      tab[["SingleR"]] <- res$clusters$singler
+      tab[["SingleR 一致率 %"]] <- res$clusters$singler_pct
+      tab[["SingleR 内訳"]] <- res$clusters$singler_top
+    }
     DT::datatable(tab, rownames = FALSE, selection = "none",
                   options = list(pageLength = 50, dom = "t", scrollX = TRUE)) |>
       DT::formatStyle("確信度", color = DT::styleEqual(c("高", "低"), c("#1a7f37", "#C44E52")))

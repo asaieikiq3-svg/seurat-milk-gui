@@ -18,7 +18,8 @@ app_server <- function(input, output, session) {
     raw = NULL, obj = NULL, th = NULL, script = character(0),
     milk = NULL, milk_cmd = milk_find_command(check_julia = FALSE),
     markers = NULL, annot = NULL, gene_sets = load_gene_sets(), missing = character(0),
-    load_msg = NULL, celltype = NULL, search = NULL, pending_annot = NULL
+    load_msg = NULL, celltype = NULL, search = NULL, pending_annot = NULL,
+    focus_stack = list(), sub_preview = NULL, cellchat = NULL
   )
 
   add_script <- function(title, lines) {
@@ -53,6 +54,9 @@ app_server <- function(input, output, session) {
         if (is.null(obj@misc$mt_pattern)) obj@misc$mt_pattern <- detect_mt_pattern(rownames(obj))
         rv$raw <- obj
         rv$th <- full_range_thresholds(obj[[]])
+        rv$focus_stack <- list()
+        rv$sub_preview <- NULL
+        rv$cellchat <- NULL
         rv$milk <- NULL
         rv$markers <- NULL
         rv$annot <- NULL
@@ -78,7 +82,7 @@ app_server <- function(input, output, session) {
         }
         rv$load_msg <- sprintf("%d 細胞 × %d 遺伝子、サンプル: %s%s",
                                st$n_cells, st$n_genes, paste(st$samples, collapse = ", "),
-                               if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜6 に進めます。" else
+                               if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜10 に進めます。" else
                                  "\n次に「2. QC」で閾値を決めてください。")
         if (!processed) updateNavbarPage(session, "main_tabs", "qc")
         TRUE
@@ -300,7 +304,7 @@ app_server <- function(input, output, session) {
       cur <- isolate(input[[id]])
       if (!clusters_new && !is.null(cur) && cur %in% cols) cur else default
     }
-    for (id in c("pl_group_by", "gv_group_by", "mk_group_by", "ct_group_by")) {
+    for (id in c("pl_group_by", "gv_group_by", "mk_group_by", "ct_group_by", "sc_group_by")) {
       updateSelectInput(session, id, choices = cols, selected = keep_sel(id, def))
     }
     for (id in c("pl_split_by", "gv_split_by")) {
@@ -731,11 +735,14 @@ app_server <- function(input, output, session) {
     add_script("細胞型の注釈", c(
       sprintf("annot <- c(%s)", paste(sprintf('"%s" = "%s"', an$group, name), collapse = ", ")),
       sprintf('obj$cell_type <- unname(annot[as.character(obj$%s)])', input$mk_group_by)))
-    showNotification("cell_type を保存しました。「5. 遺伝子の可視化」の色分けで選べます。", type = "message")
+    showNotification("cell_type を保存しました。「8. 遺伝子の可視化」の色分けで選べます。", type = "message")
   })
 
   server_celltype(input, output, session, rv, add_script)
   server_search(input, output, session, rv, add_script)
+  server_subcluster(input, output, session, rv, add_script)
+  server_singler(input, output, session, rv)
+  server_cellchat(input, output, session, rv, add_script)
 
   # --- 9. Export ------------------------------------------------------------
   full_script <- reactive({
