@@ -898,6 +898,7 @@ app_server <- function(input, output, session) {
   server_search(input, output, session, rv, add_script)
   server_subcluster(input, output, session, rv, add_script)
   server_singler(input, output, session, rv)
+  server_custom_reference(input, output, session, rv)
   server_cellchat(input, output, session, rv, add_script)
 
   # --- 9. Export ------------------------------------------------------------

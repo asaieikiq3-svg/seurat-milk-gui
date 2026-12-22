@@ -9,7 +9,7 @@ app_ui <- function() {
     .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.4.0",
+    title = "Seurat × MILK GUI v0.5.0",
     id = "main_tabs",
     header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
@@ -192,6 +192,9 @@ app_ui <- function() {
           width = 3,
           div(class = "step-help", "マウスのマーカー遺伝子セットのスコアから、クラスタごとに細胞型の候補を出します。結果は「9. マーカー・注釈」で確認・修正してください。"),
           checkboxGroupInput("ct_tissues", "組織", choices = tissue_keywords, selected = tissue_keywords),
+          checkboxGroupInput("ct_lineages", "含まれる系統が分かっている場合 (例: CD45- の間質細胞なら間葉系と内皮)",
+                             c("免疫" = "Immune", "内皮" = "Endothelial", "間葉系 (線維芽細胞など)" = "Mesenchymal", "上皮" = "Epithelial")),
+          checkboxInput("ct_no_erythroid", "赤血球系を候補から除く (血液由来のヘモグロビンRNAの混入が多いとき)", FALSE),
           selectInput("ct_group_by", "グループ", choices = "seurat_clusters"),
           numericInput("ct_margin", "確信度「高」とする差の下限", 0.05, min = 0, step = 0.01),
           fileInput("ct_db_file", "独自のマーカー表 (CSV, 任意)", accept = ".csv"),
@@ -202,7 +205,13 @@ app_ui <- function() {
           conditionalPanel(
             "input.ct_singler",
             selectInput("ct_singler_ref", "参照データ", singler_references),
-            radioButtons("ct_singler_level", "ラベルの細かさ", c("詳細 (label.fine)" = "label.fine", "大分類 (label.main)" = "label.main"), inline = TRUE),
+            conditionalPanel("input.ct_singler_ref != 'custom'",
+              radioButtons("ct_singler_level", "ラベルの細かさ", c("詳細 (label.fine)" = "label.fine", "大分類 (label.main)" = "label.main"), inline = TRUE)),
+            conditionalPanel("input.ct_singler_ref == 'custom'",
+              textInput("ct_ref_path", "参照データ (.rds) のパス", placeholder = "C:/data/spleen_stroma_atlas.rds"),
+              actionButton("ct_ref_load", "参照データを読み込む"),
+              selectInput("ct_ref_label", "ラベルの列", choices = NULL),
+              uiOutput("ct_ref_status")),
             uiOutput("ct_singler_note")
           ),
           actionButton("ct_run", "細胞型を推定", class = "btn-primary"),

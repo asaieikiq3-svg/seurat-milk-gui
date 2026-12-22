@@ -19,7 +19,7 @@ type,Immune,Classical monocyte,Ly6c2 Ccr2 Plac8,all,canonical
 type,Immune,Non-classical monocyte,Treml4 Ace Nr4a1 Cd300e,all,canonical
 type,Immune,Macrophage,C1qa C1qb C1qc Adgre1 Mertk,all,canonical
 type,Immune,Alveolar macrophage,Ear2 Krt79 Chil3 Siglecf Pparg,lung,canonical
-type,Immune,Red pulp macrophage,Spic Vcam1 Hmox1 Slc40a1,spleen,canonical
+type,Immune,Red pulp macrophage,Spic Hmox1 Slc40a1 Cd5l,spleen,canonical (Vcam1 removed: also high in reticular fibroblasts)
 type,Immune,cDC1,Xcr1 Clec9a Cadm1 Wdfy4,all,canonical
 type,Immune,cDC2,Cd209a Clec4a4 Mgl2 Sirpa,all,canonical
 type,Immune,Migratory DC (Ccr7+),Ccr7 Fscn1 Ccl22 Il4i1,LN/spleen,canonical

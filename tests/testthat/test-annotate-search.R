@@ -74,3 +74,38 @@ test_that("parameter search ranks configurations on a small dataset", {
   expect_true(all(st <= 1))
   expect_s3_class(resolution_tree(obj, 10, 15, c(0.4, 0.8, 1.2)), "ggplot")
 })
+
+test_that("known lineages skip the compartment step and erythroid sets", {
+  db <- data.frame(level = c("compartment", "compartment", "compartment", "type", "type", "subtype", "subtype", "type"),
+                   parent = c("", "", "", "Mesenchymal", "Mesenchymal", "Fibroblast", "Fibroblast", "Immune"),
+                   label = c("Mesenchymal", "Erythroid", "Immune", "Fibroblast", "Pericyte", "TRC", "FDC", "B cell"),
+                   stringsAsFactors = FALSE)
+  # every cell is stromal, so the Mesenchymal score is ~0 and Erythroid wins by noise
+  sc <- rbind(matrix(c(0, 0.3, -0.2, 0.5, 0.1, 0.9, 0.2, 0), 3, 8, byrow = TRUE),
+              matrix(c(0, 0.3, -0.2, 0.5, 0.1, 0.2, 0.8, 0), 3, 8, byrow = TRUE))
+  colnames(sc) <- db$label; rownames(sc) <- paste0("c", 1:6)
+  scored <- list(scores = sc, db = db)
+  g <- rep(c("0", "1"), each = 3)
+  expect_equal(label_groups(scored, g)$compartment, c("Erythroid", "Erythroid"))
+  flat <- label_groups(scored, g, lineages = "Mesenchymal")
+  expect_equal(flat$label, c("TRC", "FDC"))
+  expect_equal(flat$type, c("Fibroblast", "Fibroblast"))
+  expect_equal(flat$compartment, c("Mesenchymal", "Mesenchymal"))
+})
+
+test_that("Red pulp macrophage set no longer uses Vcam1", {
+  db <- load_marker_db()
+  expect_false("Vcam1" %in% db$gene_list[[which(db$label == "Red pulp macrophage")]])
+})
+
+test_that("an annotated Seurat object becomes a SingleR reference", {
+  skip_if_not_installed("SummarizedExperiment")
+  d <- file.path(tempdir(), "customref")
+  make_fake_10x(d, n_cells = 120, n_genes = 600, seed = 9)
+  o <- Seurat::NormalizeData(load_samples(scan_10x_dir(d), min_cells = 0, min_features = 0), verbose = FALSE)
+  o$subset_label <- rep(c("TRC", "FDC", "rare"), c(60, 55, 5))
+  ref <- seurat_to_reference(o, "subset_label", min_cells = 10)
+  expect_setequal(unique(ref$label), c("TRC", "FDC"))           # "rare" dropped
+  expect_equal(reference_label_columns(o)[1], "subset_label")
+  expect_error(seurat_to_reference(o, "nope"), "nope")
+})

@@ -29,12 +29,20 @@ server_celltype <- function(input, output, session, rv, add_script) {
         groups <- obj[[input$ct_group_by, drop = TRUE]]
         bg <- if (length(rv$focus_stack)) full_object(rv) else NULL
         res <- predict_cell_types(obj, groups, tissues = input$ct_tissues, db = db,
-                                  min_margin = input$ct_margin, background = bg)
+                                  min_margin = input$ct_margin, background = bg,
+                                  lineages = input$ct_lineages, exclude_erythroid = isTRUE(input$ct_no_erythroid))
         res$group_by <- input$ct_group_by
         if (isTRUE(input$ct_singler)) {
-          if (!singler_available()) stop(singler_install_hint())
+          need <- if (input$ct_singler_ref == "custom") requireNamespace("SingleR", quietly = TRUE) else singler_available()
+          if (!need) stop(singler_install_hint())
           incProgress(0.3, detail = "SingleR (参照データの読み込みと判定)")
-          res <- add_singler_result(res, obj, groups, input$ct_singler_ref, input$ct_singler_level)
+          if (input$ct_singler_ref == "custom") {
+            if (is.null(rv$custom_ref_obj)) stop("先に「参照データを読み込む」を押してください。")
+            ref <- seurat_to_reference(rv$custom_ref_obj, input$ct_ref_label)
+            res <- add_singler_result(res, obj, groups, ref, "label")
+          } else {
+            res <- add_singler_result(res, obj, groups, input$ct_singler_ref, input$ct_singler_level)
+          }
           obj$singler_label <- res$singler$cells$pruned
         }
         rv$celltype <- res
@@ -44,10 +52,16 @@ server_celltype <- function(input, output, session, rv, add_script) {
         rv$obj <- obj
         tissues <- if (length(input$ct_tissues)) paste0('"', input$ct_tissues, '"', collapse = ", ") else ""
         add_script("細胞型の推定 (マーカー遺伝子セット)", c(
-          sprintf('pred <- seuratMilkGUI::predict_cell_types(obj, obj$%s, tissues = c(%s), min_margin = %s)',
-                  input$ct_group_by, tissues, input$ct_margin),
+          sprintf('pred <- seuratMilkGUI::predict_cell_types(obj, obj$%s, tissues = c(%s), min_margin = %s, lineages = %s, exclude_erythroid = %s)',
+                  input$ct_group_by, tissues, input$ct_margin,
+                  if (length(input$ct_lineages)) sprintf("c(%s)", paste0('"', input$ct_lineages, '"', collapse = ", ")) else "NULL",
+                  isTRUE(input$ct_no_erythroid)),
           sprintf('obj$predicted_type <- pred$clusters$label[match(as.character(obj$%s), pred$clusters$group)]', input$ct_group_by),
           "obj$predicted_type_cell <- unname(pred$cells[colnames(obj)])",
+          if (isTRUE(input$ct_singler) && input$ct_singler_ref == "custom") c(
+            sprintf('ref <- seuratMilkGUI::seurat_to_reference("%s", label_col = "%s")', input$ct_ref_path, input$ct_ref_label),
+            'sr <- SingleR::SingleR(test = GetAssayData(obj, layer = "data"), ref = ref, labels = ref$label)',
+            "obj$singler_label <- sr$pruned.labels") else
           if (isTRUE(input$ct_singler)) c(
             sprintf('ref <- celldex::%s()', if (input$ct_singler_ref == "ImmGen") "ImmGenData" else "MouseRNAseqData"),
             sprintf('sr <- SingleR::SingleR(test = GetAssayData(obj, layer = "data"), ref = ref, labels = ref$%s)', input$ct_singler_level),
@@ -63,8 +77,14 @@ server_celltype <- function(input, output, session, rv, add_script) {
     msg <- sprintf("%d グループを推定しました (確信度「低」: %d)。メタデータ predicted_type (グループ単位) と predicted_type_cell (細胞単位)%s に保存済みです。",
                    nrow(res$clusters), n_low, if (!is.null(res$singler)) "、singler_label (SingleR、細胞単位)" else "")
     dropped <- res$scored$dropped
+    # Real erythroid cells have tens of percent of UMIs from hemoglobin; an
+    # "Erythroid" call with little hemoglobin points to ambient RNA.
+    suspicious <- res$clusters$group[res$clusters$compartment == "Erythroid" & res$clusters$hb_pct < 5]
     tagList(
       div(class = "status-box", msg),
+      if (length(suspicious))
+        div(class = "warn-box", sprintf("グループ %s は「Erythroid」と判定されましたが、ヘモグロビン遺伝子の割合が5%%未満です。赤血球由来のRNAの混入による誤判定の可能性が高いので、「赤血球系を候補から除く」か、含まれる系統の指定を試してください。",
+                                        paste(suspicious, collapse = ", "))),
       if (length(dropped)) div(class = "warn-box", paste("マーカー遺伝子がデータにほとんどないため使わなかったセット:", paste(dropped, collapse = ", ")))
     )
   })
@@ -72,8 +92,8 @@ server_celltype <- function(input, output, session, rv, add_script) {
   output$ct_table <- DT::renderDT({
     res <- rv$celltype
     req(res)
-    tab <- res$clusters[, c("group", "n_cells", "compartment", "label", "confidence", "margin", "candidates")]
-    names(tab) <- c("グループ", "細胞数", "大分類", "推定 (マーカー)", "確信度", "差", "候補 (スコア)")
+    tab <- res$clusters[, c("group", "n_cells", "compartment", "label", "confidence", "margin", "hb_pct", "candidates")]
+    names(tab) <- c("グループ", "細胞数", "大分類", "推定 (マーカー)", "確信度", "差", "ヘモグロビン %", "候補 (スコア)")
     if ("singler" %in% names(res$clusters)) {
       tab[["SingleR"]] <- res$clusters$singler
       tab[["SingleR 一致率 %"]] <- res$clusters$singler_pct
@@ -113,6 +133,30 @@ server_celltype <- function(input, output, session, rv, add_script) {
     }
     updateNavbarPage(session, "main_tabs", "markers")
     showNotification("推定を注釈表に入れました。確認・修正してから「注釈を保存」を押してください。", type = "message")
+  })
+}
+
+server_custom_reference <- function(input, output, session, rv) {
+  observeEvent(input$ct_ref_load, {
+    path <- gsub('^"|"$', "", trimws(input$ct_ref_path))
+    withProgress(message = "参照データを読み込み中...", value = 0.5, {
+      tryCatch({
+        if (!file.exists(path)) stop(sprintf("ファイルが見つかりません: %s", path))
+        ref <- readRDS(path)
+        if (!methods::is(ref, "Seurat")) stop("Seurat オブジェクトではありません。")
+        rv$custom_ref_obj <- ref
+        cols <- reference_label_columns(ref)
+        updateSelectInput(session, "ct_ref_label", choices = cols, selected = cols[1])
+      }, error = notify_error)
+    })
+  })
+  output$ct_ref_status <- renderUI({
+    ref <- rv$custom_ref_obj
+    req(ref, input$ct_ref_label %in% colnames(ref[[]]))
+    tab <- sort(table(ref[[input$ct_ref_label, drop = TRUE]]), decreasing = TRUE)
+    div(class = "status-box", style = "font-size: 90%;",
+        sprintf("%d 細胞、ラベル %d 種類: %s", ncol(ref), length(tab),
+                paste(sprintf("%s (%d)", names(utils::head(tab, 12)), utils::head(tab, 12)), collapse = ", ")))
   })
 }
 

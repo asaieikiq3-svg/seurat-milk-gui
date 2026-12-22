@@ -82,12 +82,13 @@ score_marker_sets <- function(obj, db, min_genes = 2, seed = 1, background = NUL
 #' @param min_margin Margin below which a call is marked low confidence.
 #' @param subtype_min Minimum mean score for a fibroblast subtype call.
 #' @return data.frame, one row per group.
-label_groups <- function(scored, groups, min_margin = 0.05, subtype_min = 0.1) {
+label_groups <- function(scored, groups, min_margin = 0.05, subtype_min = 0.1, lineages = NULL) {
   sc <- scored$scores
   db <- scored$db
   groups <- droplevels(factor(groups))
   means <- rowsum(sc, groups) / as.vector(table(groups))
   comp_sets <- db$label[db$level == "compartment"]
+  if (length(lineages)) return(label_groups_flat(means, db, groups, lineages, min_margin))
   rows <- lapply(rownames(means), function(g) {
     m <- means[g, ]
     comp <- .best_two(m[comp_sets])
@@ -111,11 +112,53 @@ label_groups <- function(scored, groups, min_margin = 0.05, subtype_min = 0.1) {
   do.call(rbind, rows)
 }
 
+# When the lineage is known (e.g. sorted CD45- stroma), the compartment step is
+# skipped: module scores are relative to the genes of the same expression
+# level in this data, so "Mesenchymal" scores ~0 when every cell is stromal and
+# small differences (e.g. ambient hemoglobin) decide the compartment instead.
+# All types and subtypes of the chosen lineages then compete directly.
+label_groups_flat <- function(means, db, groups, lineages, min_margin) {
+  cand <- db$label[db$level != "compartment" & (db$parent %in% lineages |
+                   (db$level == "subtype" & db$parent %in% db$label[db$level == "type" & db$parent %in% lineages]))]
+  if (length(cand) < 2) stop("選んだ系統に使えるマーカーセットが2つ未満です。")
+  rows <- lapply(rownames(means), function(g) {
+    m <- means[g, cand]
+    b <- .best_two(m)
+    row <- db[db$label == b$best, ][1, ]
+    type <- if (row$level == "subtype") row$parent else b$best
+    comp <- if (row$level == "subtype") db$parent[db$label == row$parent][1] else row$parent
+    top3 <- utils::head(sort(m, decreasing = TRUE), 3)
+    data.frame(group = g, n_cells = sum(groups == g), compartment = comp, type = type,
+               subtype = if (row$level == "subtype") b$best else "", label = b$best,
+               confidence = if (b$margin >= min_margin) "高" else "低", margin = round(b$margin, 3),
+               candidates = paste(sprintf("%s (%.2f)", names(top3), top3), collapse = "; "),
+               stringsAsFactors = FALSE)
+  })
+  out <- do.call(rbind, rows)
+  rownames(out) <- NULL
+  out
+}
+
+#' Percentage of counts from hemoglobin genes, per group (a sign of ambient
+#' RNA from red blood cells, common in spleen preparations).
+hemoglobin_pct <- function(obj, groups) {
+  hb <- grep("^(Hba-|Hbb-|HBA[12]$|HBB$)", rownames(obj), value = TRUE)
+  cnt <- if (exists("LayerData", envir = asNamespace("SeuratObject"))) SeuratObject::LayerData(obj, layer = "counts") else
+    SeuratObject::GetAssayData(obj, slot = "counts")
+  pct <- if (length(hb)) 100 * Matrix::colSums(cnt[hb, , drop = FALSE]) / pmax(Matrix::colSums(cnt), 1) else rep(0, ncol(obj))
+  round(tapply(pct, droplevels(factor(groups)), mean), 2)
+}
+
 #' Per-cell type label (compartment first, then type within it). Used as an
 #' independent reference for the parameter search; noisier than cluster calls.
-label_cells <- function(scored, min_score = 0.1) {
+label_cells <- function(scored, min_score = 0.1, lineages = NULL) {
   sc <- scored$scores
   db <- scored$db
+  if (length(lineages)) {
+    cand <- db$label[db$level == "type" & db$parent %in% lineages]
+    cand <- intersect(cand, colnames(sc))
+    return(stats::setNames(cand[max.col(sc[, cand, drop = FALSE], ties.method = "first")], rownames(sc)))
+  }
   comp_sets <- db$label[db$level == "compartment"]
   csc <- sc[, comp_sets, drop = FALSE]
   comp <- comp_sets[max.col(csc, ties.method = "first")]
@@ -133,13 +176,31 @@ label_cells <- function(scored, min_score = 0.1) {
 }
 
 #' Convenience wrapper used by the app.
-predict_cell_types <- function(obj, groups, tissues = NULL, db = NULL, min_margin = 0.05, background = NULL) {
+#' @param lineages Compartments known to be present (e.g. c("Mesenchymal",
+#'   "Endothelial") for sorted stroma). NULL = decide the compartment from the
+#'   data.
+#' @param exclude_erythroid Drop the erythroid sets (useful when hemoglobin RNA
+#'   from lysed red blood cells contaminates every cell).
+predict_cell_types <- function(obj, groups, tissues = NULL, db = NULL, min_margin = 0.05, background = NULL,
+                               lineages = NULL, exclude_erythroid = FALSE) {
   if (is.null(db)) db <- load_marker_db()
   db <- filter_marker_db(db, tissues)
+  if (exclude_erythroid || length(lineages)) {
+    db <- db[!(db$label == "Erythroid" | db$parent == "Erythroid"), , drop = FALSE]
+  }
+  if (length(lineages)) {
+    keep <- db$level == "compartment" & db$label %in% lineages |
+      db$level == "type" & db$parent %in% lineages |
+      db$level == "subtype" & db$parent %in% db$label[db$level == "type" & db$parent %in% lineages]
+    db <- db[keep, , drop = FALSE]
+  }
   scored <- score_marker_sets(obj, db, background = background)
+  clusters <- label_groups(scored, groups, min_margin = min_margin, lineages = lineages)
+  hb <- hemoglobin_pct(obj, groups)
+  clusters$hb_pct <- as.numeric(hb[clusters$group])
   list(
-    clusters = label_groups(scored, groups, min_margin = min_margin),
-    cells = label_cells(scored),
+    clusters = clusters,
+    cells = label_cells(scored, lineages = lineages),
     scored = scored
   )
 }
