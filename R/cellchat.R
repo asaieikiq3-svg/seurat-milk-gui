@@ -235,3 +235,78 @@ cellchat_plot_help <- c(
   river = "グループとパスウェイを少数の「通信パターン」にまとめ、どのグループがどのパターンを使うかを示します (NMF)。",
   pattern_dot = "通信パターンへの各グループ・各パスウェイの寄与。"
 )
+
+#' Run CellChat separately per condition and merge for comparison
+#' (Jin et al., Nat Commun 2021, "comparison analysis of multiple datasets").
+#' Groups missing from one condition are added with zero signalling
+#' (liftCellChat) so that both objects share the same groups.
+run_cellchat_compare <- function(obj, groups, condition, conditions, progress = NULL, ...) {
+  if (!cellchat_available()) stop(cellchat_install_hint())
+  if (length(conditions) != 2) stop("比較する条件を2つ選んでください。")
+  groups <- cellchat_group_labels(groups)
+  cond <- as.character(condition)
+  lv <- levels(groups)
+  ccs <- list()
+  for (cnd in conditions) {
+    if (is.function(progress)) progress(sprintf("CellChat: %s", cnd))
+    keep <- cond == cnd & !is.na(groups)
+    if (sum(keep) < 50) stop(sprintf("条件「%s」の細胞が少なすぎます (%d 細胞)。", cnd, sum(keep)))
+    ccs[[cnd]] <- run_cellchat(obj[, keep], factor(as.character(groups[keep]), levels = lv), ...)
+  }
+  all_lv <- lv[lv %in% unique(unlist(lapply(ccs, function(z) levels(z@idents))))]
+  ccs <- lapply(ccs, function(z) {
+    if (!identical(levels(z@idents), all_lv)) z <- CellChat::liftCellChat(z, group.new = all_lv)
+    CellChat::netAnalysis_computeCentrality(z, slot.name = "netP")
+  })
+  cm <- CellChat::mergeCellChat(ccs, add.names = conditions)
+  cm@options$seuratMilkGUI <- list(conditions = conditions,
+                                   excluded = lapply(ccs, function(z) z@options$seuratMilkGUI$excluded_groups))
+  cm
+}
+
+cellchat_compare_types <- c(
+  "相互作用の総数・総強度" = "bar",
+  "相互作用の差 (円、赤 = 増加)" = "diff_circle",
+  "相互作用の差 (ヒートマップ)" = "diff_heatmap",
+  "パスウェイごとの情報量の比較" = "rank",
+  "リガンド-受容体の比較 (バブル)" = "bubble",
+  "シグナル役割の変化 (散布図)" = "role_change"
+)
+
+cellchat_compare_help <- c(
+  bar = "条件ごとの、推定された相互作用の数と強さの合計。",
+  diff_circle = "2番目の条件で増えた相互作用 (赤) と減った相互作用 (青)。線が太いほど差が大きい。",
+  diff_heatmap = "送り手 (行) から受け手 (列) への相互作用の強さの差。上と右の棒は合計。",
+  rank = "パスウェイごとの情報量 (通信確率の合計) を条件間で比較 (各条件の上位25パスウェイ)。色付きの名前は有意に条件へ偏るパスウェイ (対応のある Wilcoxon 検定)。",
+  bubble = "選んだ送り手・受け手で、条件ごとのリガンド-受容体の通信確率を並べます。送り手か受け手を絞ってください。",
+  role_change = "選んだ細胞グループについて、パスウェイごとの送信・受信の強さが条件間でどう変わったか。左の「送り手」で1つ選んでください。"
+)
+
+#' Draw one comparison figure on the current device.
+cellchat_compare_draw <- function(cm, type, sources = NULL, targets = NULL, measure = "weight", pathway = NULL) {
+  if (!is.null(pathway) && !nzchar(pathway)) pathway <- NULL
+  lv <- levels(cm@idents$joint)
+  idx <- function(x) if (length(x)) match(x, lv) else seq_along(lv)
+  switch(type,
+    bar = print(patchwork::wrap_plots(
+      CellChat::compareInteractions(cm, show.legend = FALSE, group = 1:2, measure = "count"),
+      CellChat::compareInteractions(cm, show.legend = FALSE, group = 1:2, measure = "weight"))),
+    diff_circle = CellChat::netVisual_diffInteraction(cm, weight.scale = TRUE, measure = measure),
+    diff_heatmap = ComplexHeatmap::draw(CellChat::netVisual_heatmap(cm, measure = measure)),
+    rank = {
+      # show the pathways with the largest total flow so labels stay readable
+      top <- unique(unlist(lapply(cm@netP, function(z) if (length(z$pathways)) utils::head(z$pathways, 25))))
+      print(CellChat::rankNet(cm, mode = "comparison", stacked = TRUE, do.stat = TRUE, signaling = top, font.size = 9))
+    },
+    bubble = {
+      if (!length(sources) && !length(targets)) stop("送り手か受け手を選んでください。")
+      print(CellChat::netVisual_bubble(cm, sources.use = idx(sources), targets.use = idx(targets),
+                                       comparison = c(1, 2), signaling = pathway, angle.x = 45, remove.isolate = TRUE))
+    },
+    role_change = {
+      if (length(sources) != 1) stop("左の「送り手」で細胞グループを1つだけ選んでください。")
+      print(CellChat::netAnalysis_signalingChanges_scatter(cm, idents.use = sources))
+    },
+    stop("未知の図の種類です: ", type))
+  invisible(NULL)
+}

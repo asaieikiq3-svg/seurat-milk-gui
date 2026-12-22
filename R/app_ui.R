@@ -9,7 +9,7 @@ app_ui <- function() {
     .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.6.0",
+    title = "Seurat × MILK GUI v0.7.0",
     id = "main_tabs",
     header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
@@ -420,9 +420,77 @@ app_ui <- function() {
       )
     ),
 
-    # 10. Cell-cell communication ----------------------------------------------
+    # 10. Condition comparison -------------------------------------------------
     tabPanel(
-      "10. 細胞間相互作用", value = "cci",
+      "10. 条件間の比較", value = "compare",
+      sidebarLayout(
+        sidebarPanel(
+          width = 3,
+          div(class = "step-help", "WTとKOのような条件の違いを、サンプル (個体) を反復として統計的に比べます。各条件に2サンプル以上が必要です。"),
+          selectInput("cmp_sample", "サンプルの列", choices = "sample"),
+          selectInput("cmp_condition", "条件の列", choices = "condition"),
+          fluidRow(column(6, selectInput("cmp_ref", "基準 (対照)", choices = NULL)),
+                   column(6, selectInput("cmp_test", "比較する条件", choices = NULL))),
+          selectInput("cmp_group", "細胞型の列 (ごとに比較)", choices = "seurat_clusters"),
+          uiOutput("cmp_design_status"),
+          hr(),
+          strong("発現差 (疑似バルク)"),
+          selectInput("cmp_method", "検定法", de_methods),
+          numericInput("cmp_min_cells", "サンプルを含める最小細胞数", 10, min = 3),
+          actionButton("cmp_de_run", "発現差を解析", class = "btn-primary"),
+          hr(),
+          strong("細胞組成"),
+          radioButtons("cmp_transform", "変換", c("arcsin 平方根" = "asin", "logit" = "logit"), inline = TRUE),
+          actionButton("cmp_comp_run", "細胞組成を比較", class = "btn-primary"),
+          hr(),
+          strong("遺伝子セット濃縮 (GSEA)"),
+          fileInput("cmp_gmt", "遺伝子セット (.gmt、任意)", accept = c(".gmt", ".txt")),
+          checkboxInput("cmp_gs_builtin", "アプリの遺伝子セットとマーカー表も使う", TRUE),
+          actionButton("cmp_gsea_run", "GSEAを実行", class = "btn-primary")
+        ),
+        mainPanel(
+          width = 9,
+          tabsetPanel(
+            id = "cmp_view",
+            tabPanel("発現差", value = "de",
+              uiOutput("cmp_de_status"),
+              DT::DTOutput("cmp_de_summary"),
+              fluidRow(column(4, selectInput("cmp_de_group", "表示する細胞型", choices = NULL)),
+                       column(4, selectInput("cmp_de_plot", "図の種類",
+                                             c("ボルケーノ" = "volcano", "上位遺伝子のヒートマップ (サンプル別)" = "heatmap",
+                                               "細胞型ごとの発現差遺伝子数" = "summary", "選んだ遺伝子 (サンプル別)" = "gene"))),
+                       column(4, selectizeInput("cmp_de_gene", "遺伝子 (表の行をクリックでも選択)", choices = NULL))),
+              plotOutput("cmp_de_plot_out", height = 520),
+              fluidRow(column(3, selectInput("cmp_de_fmt", NULL, c("pdf", "png", "svg"))),
+                     column(3, numericInput("cmp_de_w", "幅(in)", 8, min = 2)),
+                     column(3, numericInput("cmp_de_h", "高さ(in)", 6, min = 2)),
+                     column(3, br(), downloadButton("cmp_de_dl", "図を保存"))),
+              DT::DTOutput("cmp_de_table"),
+              downloadButton("cmp_de_csv", "全結果 (.csv)")),
+            tabPanel("細胞組成", value = "comp",
+              uiOutput("cmp_comp_status"),
+              plotOutput("cmp_comp_plot", height = 600),
+              fluidRow(column(3, selectInput("cmp_comp_fmt", NULL, c("pdf", "png", "svg"))),
+                     column(3, numericInput("cmp_comp_w", "幅(in)", 8, min = 2)),
+                     column(3, numericInput("cmp_comp_h", "高さ(in)", 6, min = 2)),
+                     column(3, br(), downloadButton("cmp_comp_dl", "図を保存"))),
+              DT::DTOutput("cmp_comp_table")),
+            tabPanel("遺伝子セット (GSEA)", value = "gsea",
+              uiOutput("cmp_gsea_status"),
+              plotOutput("cmp_gsea_plot", height = 520),
+              fluidRow(column(3, selectInput("cmp_gsea_fmt", NULL, c("pdf", "png", "svg"))),
+                     column(3, numericInput("cmp_gsea_w", "幅(in)", 8, min = 2)),
+                     column(3, numericInput("cmp_gsea_h", "高さ(in)", 6, min = 2)),
+                     column(3, br(), downloadButton("cmp_gsea_dl", "図を保存"))),
+              DT::DTOutput("cmp_gsea_table"))
+          )
+        )
+      )
+    ),
+
+    # 11. Cell-cell communication ----------------------------------------------
+    tabPanel(
+      "11. 細胞間相互作用", value = "cci",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -445,6 +513,8 @@ app_ui <- function() {
         ),
         mainPanel(
           width = 9,
+          tabsetPanel(id = "cc_mode",
+          tabPanel("1つのデータ", value = "single",
           uiOutput("cc_status"),
           fluidRow(
             column(5, selectInput("cc_plot_type", "図の種類", cellchat_plot_types, width = "100%")),
@@ -461,14 +531,29 @@ app_ui <- function() {
                    column(3, br(), downloadButton("cc_dl", "図を保存"))),
           hr(),
           h4("リガンド-受容体の表"),
-          DT::DTOutput("cc_table")
+          DT::DTOutput("cc_table")),
+          tabPanel("条件間の比較", value = "compare",
+            div(class = "step-help", "条件ごとにCellChatを実行して統合し、どの相互作用・パスウェイが条件で変わるかを比べます。細胞グループの列と相互作用の種類は左の設定を使います。"),
+            fluidRow(column(4, selectInput("ccc_condition", "条件の列", choices = "condition")),
+                     column(3, selectInput("ccc_ref", "基準", choices = NULL)),
+                     column(3, selectInput("ccc_test", "比較する条件", choices = NULL)),
+                     column(2, br(), actionButton("ccc_run", "比較を実行", class = "btn-primary"))),
+            uiOutput("ccc_status"),
+            fluidRow(column(6, selectInput("ccc_plot_type", "図の種類", cellchat_compare_types, width = "100%"))),
+            uiOutput("ccc_help"),
+            plotOutput("ccc_main", height = 650),
+            fluidRow(column(3, selectInput("ccc_fmt", NULL, c("pdf", "png", "svg"))),
+                     column(3, numericInput("ccc_w", "幅(in)", 10, min = 2)),
+                     column(3, numericInput("ccc_h", "高さ(in)", 8, min = 2)),
+                     column(3, br(), downloadButton("ccc_dl", "図を保存"))))
+          )
         )
       )
     ),
 
     # 7. Export -----------------------------------------------------------------
     tabPanel(
-      "11. 保存", value = "export",
+      "12. 保存", value = "export",
       fluidPage(
         h4("結果の保存"),
         downloadButton("dl_rds", "Seuratオブジェクト (.rds)"),

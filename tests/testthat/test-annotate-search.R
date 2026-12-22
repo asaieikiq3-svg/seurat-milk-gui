@@ -160,3 +160,15 @@ test_that("CellChat figures draw (skipped without CellChat)", {
   expect_error(cellchat_draw(cc, "contribution"), "パスウェイ")
   expect_no_error(cellchat_draw(cc, "contribution", pathway = "COLLAGEN"))
 })
+
+test_that("CellChat comparison figures draw (skipped without CellChat)", {
+  skip_if_not_installed("CellChat")
+  f <- "/projects/sandbox/.devenv/scratch/ccm.rds"
+  skip_if_not(file.exists(f))
+  cm <- readRDS(f)
+  grDevices::pdf(NULL); on.exit(grDevices::dev.off())
+  for (ty in c("bar", "diff_circle", "diff_heatmap", "rank")) expect_no_error(cellchat_compare_draw(cm, ty))
+  expect_error(cellchat_compare_draw(cm, "bubble"), "送り手")
+  expect_no_error(cellchat_compare_draw(cm, "bubble", sources = "stromal cell"))
+  expect_no_error(cellchat_compare_draw(cm, "role_change", sources = "stromal cell"))
+})

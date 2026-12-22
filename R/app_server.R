@@ -19,7 +19,7 @@ app_server <- function(input, output, session) {
     milk = NULL, milk_cmd = milk_find_command(check_julia = FALSE),
     markers = NULL, annot = NULL, gene_sets = load_gene_sets(), missing = character(0),
     load_msg = NULL, celltype = NULL, search = NULL, pending_annot = NULL,
-    focus_stack = list(), sub_preview = NULL, cellchat = NULL
+    focus_stack = list(), sub_preview = NULL, cellchat = NULL, de = NULL, comp = NULL, gsea = NULL
   )
 
   add_script <- function(title, lines) {
@@ -179,6 +179,7 @@ app_server <- function(input, output, session) {
         rv$annot <- NULL
         rv$celltype <- NULL
         rv$search <- NULL
+        rv$de <- NULL; rv$comp <- NULL; rv$gsea <- NULL
         st <- object_status(obj)
         processed <- single_rds && st$has_umap && st$has_clusters
         rv$obj <- if (processed) obj else NULL
@@ -203,7 +204,7 @@ app_server <- function(input, output, session) {
         n_s <- length(st$samples)
         rv$load_msg <- sprintf("%d 細胞 × %d 遺伝子、サンプル %d 個: %s%s",
                                st$n_cells, st$n_genes, n_s, paste(st$samples, collapse = ", "),
-                               if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜10 に進めます。" else
+                               if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜11 に進めます。" else
                                  paste0("\n次に「2. QC」で閾値を決めてください。",
                                         if (n_s > 1) "サンプルが複数あるので、「3. 解析」でバッチ補正 (Harmony) を使うことをおすすめします。" else ""))
         if (!processed) updateNavbarPage(session, "main_tabs", "qc")
@@ -962,6 +963,7 @@ app_server <- function(input, output, session) {
   server_singler(input, output, session, rv)
   server_custom_reference(input, output, session, rv)
   server_cellchat(input, output, session, rv, add_script)
+  server_compare(input, output, session, rv, add_script)
 
   # --- 9. Export ------------------------------------------------------------
   full_script <- reactive({

@@ -12,7 +12,11 @@ reset_downstream <- function(rv) {
   rv$search <- NULL
   rv$milk <- NULL
   rv$cellchat <- NULL
+  rv$cellchat_cmp <- NULL
   rv$annot <- NULL
+  rv$de <- NULL
+  rv$comp <- NULL
+  rv$gsea <- NULL
 }
 
 server_subcluster <- function(input, output, session, rv, add_script) {
@@ -235,6 +239,64 @@ server_cellchat <- function(input, output, session, rv, add_script) {
                     pattern = input$cc_pattern, k = input$cc_k)
     }
   )
+
+  # --- condition comparison -------------------------------------------------
+  observeEvent(rv$obj, {
+    obj <- rv$obj
+    if (is.null(obj)) return()
+    cols <- discrete_columns(obj)
+    cur <- isolate(input$ccc_condition)
+    updateSelectInput(session, "ccc_condition", choices = cols,
+                      selected = if (!is.null(cur) && cur %in% cols) cur else intersect(c("condition", cols), cols)[1])
+  })
+  observeEvent(list(rv$obj, input$ccc_condition), {
+    obj <- rv$obj
+    req(obj, input$ccc_condition %in% colnames(obj[[]]))
+    lv <- sort(unique(as.character(obj[[input$ccc_condition, drop = TRUE]])))
+    updateSelectInput(session, "ccc_ref", choices = lv, selected = lv[1])
+    updateSelectInput(session, "ccc_test", choices = lv, selected = lv[min(2, length(lv))])
+  })
+
+  observeEvent(input$ccc_run, {
+    obj <- rv$obj
+    if (!cellchat_available()) { showNotification(cellchat_install_hint(), type = "error", duration = 20); return() }
+    req(obj, input$cc_group_by %in% colnames(obj[[]]), input$ccc_condition %in% colnames(obj[[]]))
+    if (identical(input$ccc_ref, input$ccc_test)) { showNotification("異なる2つの条件を選んでください。", type = "warning"); return() }
+    withProgress(message = "条件ごとにCellChatを実行中...", value = 0, {
+      tryCatch({
+        cm <- run_cellchat_compare(obj, obj[[input$cc_group_by, drop = TRUE]], obj[[input$ccc_condition, drop = TRUE]],
+                                   conditions = c(input$ccc_ref, input$ccc_test), categories = input$cc_categories,
+                                   min_cells = input$cc_min_cells,
+                                   progress = function(l) incProgress(0.45, detail = l))
+        rv$cellchat_cmp <- cm
+        lv <- levels(cm@idents$joint)
+        updateSelectizeInput(session, "cc_sources", choices = lv, selected = character(0))
+        updateSelectizeInput(session, "cc_targets", choices = lv, selected = character(0))
+        add_script("細胞間相互作用の条件間比較 (CellChat)", c(
+          "# 条件ごとに上の手順で cc_ref, cc_test を作成し、細胞グループを揃えてから統合",
+          sprintf('cm <- mergeCellChat(list(%s = cc_ref, %s = cc_test), add.names = c("%s", "%s"))',
+                  make.names(input$ccc_ref), make.names(input$ccc_test), input$ccc_ref, input$ccc_test),
+          'rankNet(cm, mode = "comparison", stacked = TRUE, do.stat = TRUE)'))
+      }, error = notify_error)
+    })
+  })
+
+  output$ccc_status <- renderUI({
+    cm <- rv$cellchat_cmp
+    if (is.null(cm)) return(NULL)
+    o <- cm@options$seuratMilkGUI
+    div(class = "status-box", sprintf("%s (基準) と %s を比較。グループ %d 個。", o$conditions[1], o$conditions[2], nlevels(cm@idents$joint)))
+  })
+  output$ccc_help <- renderUI(div(class = "step-help", cellchat_compare_help[[input$ccc_plot_type]]))
+  ccc_draw <- function() {
+    cm <- rv$cellchat_cmp
+    req(cm)
+    cellchat_compare_draw(cm, input$ccc_plot_type, input$cc_sources, input$cc_targets, input$cc_measure, input$cc_pathway)
+  }
+  output$ccc_main <- renderPlot(tryCatch(ccc_draw(), error = function(e) { graphics::plot.new(); graphics::text(0.5, 0.5, conditionMessage(e)) }), res = 96)
+  output$ccc_dl <- downloadHandler(
+    filename = function() sprintf("cellchat_compare_%s.%s", input$ccc_plot_type, input$ccc_fmt),
+    content = function(file) { open_device(file, input$ccc_fmt, input$ccc_w, input$ccc_h); on.exit(grDevices::dev.off()); ccc_draw() })
 
   cc_table_view <- reactive({
     cc <- rv$cellchat
