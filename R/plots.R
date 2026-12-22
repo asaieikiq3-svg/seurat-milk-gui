@@ -110,3 +110,12 @@ save_plot_file <- function(plot, file, format = c("png", "pdf", "svg"),
                   dpi = dpi, units = "in", limitsize = FALSE)
   invisible(file)
 }
+
+# Open a graphics device for base-graphics / ComplexHeatmap figures.
+open_device <- function(file, format = c("pdf", "png", "svg"), width = 10, height = 8, dpi = 300) {
+  format <- match.arg(format)
+  switch(format,
+    pdf = grDevices::pdf(file, width = width, height = height),
+    svg = grDevices::svg(file, width = width, height = height),
+    png = grDevices::png(file, width = width, height = height, units = "in", res = dpi))
+}

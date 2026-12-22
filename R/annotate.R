@@ -100,11 +100,20 @@ label_groups <- function(scored, groups, min_margin = 0.05, subtype_min = 0.1, l
     final <- if (nzchar(subtype)) subtype else ty$best
     margin <- min(comp$margin, ty$margin)
     top3 <- utils::head(sort(m[setdiff(names(m), comp_sets)], decreasing = TRUE), 3)
+    # The strongest set overall may belong to another lineage (e.g. FDC markers
+    # Cr2/Fcamr are shared with B cells, so the compartment step picks Immune).
+    best_any <- names(top3)[1]
+    alt <- ""
+    if (!is.na(best_any) && !best_any %in% c(final, ty$best) && m[best_any] - m[final] > min_margin) {
+      alt <- best_any
+      margin <- min(margin, 0)
+    }
     data.frame(
       group = g, n_cells = sum(groups == g),
       compartment = comp$best, type = ty$best, subtype = subtype, label = final,
       confidence = if (margin >= min_margin) "高" else "低",
       margin = round(margin, 3),
+      other_lineage = alt,
       candidates = paste(sprintf("%s (%.2f)", names(top3), top3), collapse = "; "),
       stringsAsFactors = FALSE
     )
@@ -131,6 +140,7 @@ label_groups_flat <- function(means, db, groups, lineages, min_margin) {
     data.frame(group = g, n_cells = sum(groups == g), compartment = comp, type = type,
                subtype = if (row$level == "subtype") b$best else "", label = b$best,
                confidence = if (b$margin >= min_margin) "高" else "低", margin = round(b$margin, 3),
+               other_lineage = "",
                candidates = paste(sprintf("%s (%.2f)", names(top3), top3), collapse = "; "),
                stringsAsFactors = FALSE)
   })
@@ -152,6 +162,27 @@ hemoglobin_pct <- function(obj, groups) {
 #' Per-cell type label (compartment first, then type within it). Used as an
 #' independent reference for the parameter search; noisier than cluster calls.
 label_cells <- function(scored, min_score = 0.1, lineages = NULL) {
+  refine_subtypes(label_cells_type(scored, min_score, lineages), scored, min_score)
+}
+
+# Replace a type label by its best subtype when that subtype scores >= min_score.
+refine_subtypes <- function(labels, scored, min_score = 0.1) {
+  sc <- scored$scores
+  db <- scored$db
+  out <- labels
+  for (ty in intersect(unique(labels), db$parent[db$level == "subtype"])) {
+    subs <- intersect(db$label[db$level == "subtype" & db$parent == ty], colnames(sc))
+    if (!length(subs)) next
+    idx <- which(labels == ty)
+    m <- sc[idx, subs, drop = FALSE]
+    best <- subs[max.col(m, ties.method = "first")]
+    ok <- apply(m, 1, max) >= min_score
+    out[idx[ok]] <- best[ok]
+  }
+  out
+}
+
+label_cells_type <- function(scored, min_score = 0.1, lineages = NULL) {
   sc <- scored$scores
   db <- scored$db
   if (length(lineages)) {

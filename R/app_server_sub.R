@@ -203,26 +203,38 @@ server_cellchat <- function(input, output, session, rv, add_script) {
     )
   })
 
-  output$cc_circle <- renderPlot({
+  output$cc_plot_help <- renderUI({
+    div(class = "step-help", cellchat_plot_help[[input$cc_plot_type]])
+  })
+
+  output$cc_main <- renderPlot({
     cc <- rv$cellchat
+    store <- isolate(rv$cellchat_cache_store)
+    if (!is.null(store) && identical(store@net$weight, cc@net$weight)) cc <- store
     req(cc)
-    tryCatch(cellchat_circle(cc, measure = input$cc_measure, pathway = input$cc_pathway),
-             error = function(e) { plot.new(); text(0.5, 0.5, conditionMessage(e)) })
+    tryCatch({
+      upd <- cellchat_draw(cc, input$cc_plot_type, pathway = input$cc_pathway,
+                           sources = input$cc_sources, targets = input$cc_targets,
+                           measure = input$cc_measure, top_pathways = input$cc_top_pw,
+                           pattern = input$cc_pattern, k = input$cc_k)
+      if (input$cc_plot_type %in% c("functional", "river", "pattern_dot")) isolate(rv$cellchat_cache_store <- upd)
+    }, error = function(e) { graphics::plot.new(); graphics::text(0.5, 0.5, conditionMessage(e)) })
   }, res = 96)
 
-  output$cc_bubble <- renderPlot({
-    cc <- rv$cellchat
-    req(cc)
-    src <- if (length(input$cc_sources)) input$cc_sources else levels(cc@idents)
-    tgt <- if (length(input$cc_targets)) input$cc_targets else levels(cc@idents)
-    if (length(src) * length(tgt) > 60) {
-      plot.new(); text(0.5, 0.5, "送り手または受け手を絞ると、\nリガンド-受容体のバブル図を表示します。")
-      return()
+  output$cc_dl <- downloadHandler(
+    filename = function() sprintf("cellchat_%s_%s.%s", input$cc_plot_type, format(Sys.Date(), "%Y%m%d"), input$cc_fmt),
+    content = function(file) {
+      cc <- rv$cellchat
+      store <- rv$cellchat_cache_store
+      if (!is.null(store) && identical(store@net$weight, cc@net$weight)) cc <- store
+      open_device(file, input$cc_fmt, input$cc_w, input$cc_h)
+      on.exit(grDevices::dev.off())
+      cellchat_draw(cc, input$cc_plot_type, pathway = input$cc_pathway,
+                    sources = input$cc_sources, targets = input$cc_targets,
+                    measure = input$cc_measure, top_pathways = input$cc_top_pw,
+                    pattern = input$cc_pattern, k = input$cc_k)
     }
-    sig <- if (nzchar(input$cc_pathway)) input$cc_pathway else NULL
-    tryCatch(print(cellchat_bubble(cc, input$cc_sources, input$cc_targets, sig, top_n = 30)),
-             error = function(e) { plot.new(); text(0.5, 0.5, conditionMessage(e)) })
-  }, res = 96)
+  )
 
   cc_table_view <- reactive({
     cc <- rv$cellchat

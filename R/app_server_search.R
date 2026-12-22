@@ -80,8 +80,12 @@ server_celltype <- function(input, output, session, rv, add_script) {
     # Real erythroid cells have tens of percent of UMIs from hemoglobin; an
     # "Erythroid" call with little hemoglobin points to ambient RNA.
     suspicious <- res$clusters$group[res$clusters$compartment == "Erythroid" & res$clusters$hb_pct < 5]
+    alt <- res$clusters[nzchar(res$clusters$other_lineage), , drop = FALSE]
     tagList(
       div(class = "status-box", msg),
+      if (nrow(alt))
+        div(class = "warn-box", sprintf("大分類で選ばれなかった系統に、より強い候補があるグループ: %s。含まれる系統を指定して推定し直すと確かめられます。",
+                                        paste(sprintf("%s (%s)", alt$group, alt$other_lineage), collapse = ", "))),
       if (length(suspicious))
         div(class = "warn-box", sprintf("グループ %s は「Erythroid」と判定されましたが、ヘモグロビン遺伝子の割合が5%%未満です。赤血球由来のRNAの混入による誤判定の可能性が高いので、「赤血球系を候補から除く」か、含まれる系統の指定を試してください。",
                                         paste(suspicious, collapse = ", "))),
@@ -92,8 +96,8 @@ server_celltype <- function(input, output, session, rv, add_script) {
   output$ct_table <- DT::renderDT({
     res <- rv$celltype
     req(res)
-    tab <- res$clusters[, c("group", "n_cells", "compartment", "label", "confidence", "margin", "hb_pct", "candidates")]
-    names(tab) <- c("グループ", "細胞数", "大分類", "推定 (マーカー)", "確信度", "差", "ヘモグロビン %", "候補 (スコア)")
+    tab <- res$clusters[, c("group", "n_cells", "compartment", "label", "confidence", "margin", "other_lineage", "hb_pct", "candidates")]
+    names(tab) <- c("グループ", "細胞数", "大分類", "推定 (マーカー)", "確信度", "差", "別系統の有力候補", "ヘモグロビン %", "候補 (スコア)")
     if ("singler" %in% names(res$clusters)) {
       tab[["SingleR"]] <- res$clusters$singler
       tab[["SingleR 一致率 %"]] <- res$clusters$singler_pct
@@ -107,9 +111,22 @@ server_celltype <- function(input, output, session, rv, add_script) {
   output$ct_umap <- renderPlot({
     obj <- rv$obj
     req(rv$celltype, obj, "predicted_type" %in% colnames(obj[[]]), "umap" %in% names(obj@reductions))
-    cluster_plot(obj, group_by = "predicted_type") + Seurat::NoLegend() +
-      ggplot2::labs(title = "Predicted cell types")
+    col <- if (identical(input$ct_umap_level, "cell")) "predicted_type_cell" else "predicted_type"
+    cluster_plot(obj, group_by = col) + Seurat::NoLegend() +
+      ggplot2::labs(title = if (col == "predicted_type") "Predicted cell types (per cluster)" else "Predicted cell types (per cell)")
   }, res = 96)
+
+  output$ct_minority <- renderTable({
+    res <- rv$celltype
+    obj <- rv$obj
+    req(res, obj, res$group_by %in% colnames(obj[[]]))
+    lab <- res$cells[colnames(obj)]
+    lab[lab == "Unassigned"] <- NA
+    m <- minority_labels(obj[[res$group_by, drop = TRUE]], lab)
+    if (nrow(m) == 0) return(data.frame(結果 = "クラスタ内に目立つ少数の細胞型はありません。"))
+    names(m) <- c("グループ", "多数派 (細胞ごと)", "少数の細胞型", "細胞数", "割合 %")
+    m
+  })
 
   output$ct_heat <- renderPlot({
     res <- rv$celltype

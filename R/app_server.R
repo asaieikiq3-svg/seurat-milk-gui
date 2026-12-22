@@ -436,6 +436,9 @@ app_server <- function(input, output, session) {
     for (id in c("pl_group_by", "gv_group_by", "mk_group_by", "ct_group_by", "sc_group_by")) {
       updateSelectInput(session, id, choices = cols, selected = keep_sel(id, def))
     }
+    comp_pref <- intersect(c("condition", "sample"), cols)
+    updateSelectInput(session, "gv_comp_split", choices = cols,
+                      selected = if (length(comp_pref)) comp_pref[1] else cols[1])
     for (id in c("pl_split_by", "gv_split_by")) {
       cur <- isolate(input[[id]])
       updateSelectInput(session, id, choices = c("なし" = "", cols),
@@ -763,7 +766,8 @@ app_server <- function(input, output, session) {
         violin = violin_r(),
         dot = dot_plot(gv_ready(), gv_genes(), group_by = input$gv_group_by),
         cluster = cluster_plot(rv$obj, group_by = input$gv_group_by, reduction = input$gv_reduction,
-                               split_by = input$gv_split_by))
+                               split_by = input$gv_split_by),
+        composition = composition_plot(rv$obj, input$gv_group_by, input$gv_comp_split, input$gv_comp_pos))
       save_plot_file(plot, file, format = if (per_page) "pdf" else input$gv_fmt,
                      width = input$gv_w, height = input$gv_h, dpi = input$gv_dpi)
     }
@@ -840,6 +844,64 @@ app_server <- function(input, output, session) {
     rownames(out) <- NULL
     out
   })
+
+  mk_plot_genes <- reactive({
+    res <- rv$markers
+    req(res)
+    genes <- top_markers(res, input$mk_plot_n)
+    intersect(genes, rownames(rv$obj))
+  })
+
+  mk_plot <- function() {
+    obj <- rv$obj
+    res <- rv$markers
+    req(obj, res, input$mk_group_by %in% colnames(obj[[]]))
+    genes <- mk_plot_genes()
+    switch(input$mk_plot_type,
+      avg_heatmap = avg_heatmap(obj, genes, input$mk_group_by, cluster_rows = isTRUE(input$mk_plot_cluster)),
+      cell_heatmap = cell_heatmap(obj, genes, input$mk_group_by),
+      dot = dot_plot(obj, if (isTRUE(input$mk_plot_cluster)) rev(genes) else genes, group_by = input$mk_group_by),
+      stacked_violin = stacked_violin(obj, utils::head(genes, 40), input$mk_group_by),
+      volcano = {
+        if (length(unique(res$cluster)) > 1) {
+          stop("ボルケーノプロットは、左の「対象」で1つのグループを選び、発現上昇のみのチェックを外して実行した結果で表示します。")
+        }
+        volcano_plot(res, title = sprintf("%s vs rest", unique(res$cluster)))
+      })
+  }
+
+  output$mk_plot_help <- renderUI({
+    txt <- c(avg_heatmap = "各グループの平均発現を遺伝子ごとに標準化 (z-score) した図。細胞数が多くても見やすい形式です。",
+             cell_heatmap = "細胞ごとの発現 (各グループ最大100細胞を抽出)。グループ内のばらつきが分かります。",
+             dot = "点の大きさ = 発現している細胞の割合、色 = 平均発現量。",
+             stacked_violin = "遺伝子ごとの発現の分布をグループ間で比較します (最大40遺伝子)。",
+             volcano = "1つのグループと残りの比較。赤 = 上昇、青 = 低下 (調整p < 0.05、|log2FC| > 0.5)。")
+    div(class = "step-help", txt[[input$mk_plot_type]])
+  })
+
+  output$mk_plot_ui <- renderUI({
+    n <- tryCatch(length(mk_plot_genes()), error = function(e) 20)
+    h <- switch(input$mk_plot_type, volcano = 550, stacked_violin = max(400, min(n, 40) * 45),
+                avg_heatmap = max(400, n * 16), cell_heatmap = max(450, n * 14), 520)
+    plotOutput("mk_plot", height = paste0(h, "px"))
+  })
+
+  output$mk_plot <- renderPlot({
+    tryCatch(print(mk_plot()), error = function(e) {
+      graphics::plot.new(); graphics::text(0.5, 0.5, conditionMessage(e))
+    })
+  }, res = 96)
+
+  output$mk_dl <- downloadHandler(
+    filename = function() sprintf("markers_%s_%s.%s", input$mk_plot_type, format(Sys.Date(), "%Y%m%d"), input$mk_fmt),
+    content = function(file) save_plot_file(mk_plot(), file, input$mk_fmt, input$mk_w, input$mk_h)
+  )
+
+  output$gv_composition <- renderPlot({
+    obj <- rv$obj
+    req(obj, input$gv_group_by %in% colnames(obj[[]]), input$gv_comp_split %in% colnames(obj[[]]))
+    composition_plot(obj, input$gv_group_by, input$gv_comp_split, input$gv_comp_pos)
+  }, res = 96)
 
   output$mk_table <- DT::renderDT({
     DT::datatable(markers_view(), selection = "multiple", filter = "top", rownames = FALSE,

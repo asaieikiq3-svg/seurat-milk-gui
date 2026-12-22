@@ -9,7 +9,7 @@ app_ui <- function() {
     .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.5.0",
+    title = "Seurat × MILK GUI v0.6.0",
     id = "main_tabs",
     header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
@@ -222,6 +222,10 @@ app_ui <- function() {
           width = 9,
           uiOutput("ct_status"),
           DT::DTOutput("ct_table"),
+          h4("クラスタの中に混ざった少数の細胞型 (細胞ごとの推定)"),
+          div(class = "step-help", "クラスタ単位の推定では、少数の細胞型 (FDC など) が多数派の名前に隠れます。細胞ごとの推定で、各クラスタの10%以上かつ5細胞以上を占める別の細胞型を示します。見つかったら「6. サブクラスタリング」でそのクラスタを細かく分けてください。"),
+          tableOutput("ct_minority"),
+          radioButtons("ct_umap_level", "UMAPの色分け", c("クラスタ単位の推定" = "cluster", "細胞ごとの推定" = "cell"), inline = TRUE),
           fluidRow(
             column(6, plotOutput("ct_umap", height = 520)),
             column(6, plotOutput("ct_heat", height = 620))
@@ -358,7 +362,12 @@ app_ui <- function() {
             tabPanel("Feature plot", value = "feature", uiOutput("gv_feature_ui")),
             tabPanel("バイオリン図", value = "violin", uiOutput("gv_violin_ui")),
             tabPanel("ドットプロット", value = "dot", plotOutput("gv_dot", height = 500)),
-            tabPanel("クラスタ", value = "cluster", plotOutput("gv_cluster", height = 600))
+            tabPanel("クラスタ", value = "cluster", plotOutput("gv_cluster", height = 600)),
+            tabPanel("細胞の構成比", value = "composition",
+                     fluidRow(column(4, selectInput("gv_comp_split", "横軸 (サンプル・条件など)", choices = "sample")),
+                              column(4, radioButtons("gv_comp_pos", "表示", c("割合" = "fill", "細胞数" = "stack"), inline = TRUE))),
+                     div(class = "step-help", "色分けは左の「グループ」の列です。条件間で割合を統計的に比べる機能は今後追加予定です。"),
+                     plotOutput("gv_composition", height = 520))
           )
         )
       )
@@ -384,7 +393,24 @@ app_ui <- function() {
         ),
         mainPanel(
           width = 9,
-          DT::DTOutput("mk_table"),
+          tabsetPanel(
+            id = "mk_view",
+            tabPanel("表", value = "table", DT::DTOutput("mk_table")),
+            tabPanel("グラフ", value = "plot",
+              fluidRow(
+                column(4, selectInput("mk_plot_type", "図の種類",
+                                      c("平均発現のヒートマップ" = "avg_heatmap", "細胞ごとのヒートマップ" = "cell_heatmap",
+                                        "ドットプロット" = "dot", "積み重ねたバイオリン図" = "stacked_violin",
+                                        "ボルケーノプロット (対象1つ)" = "volcano"))),
+                column(3, numericInput("mk_plot_n", "各グループの上位遺伝子数", 5, min = 1, max = 30)),
+                column(3, checkboxInput("mk_plot_cluster", "遺伝子を類似度で並べる", FALSE))),
+              uiOutput("mk_plot_help"),
+              uiOutput("mk_plot_ui"),
+              fluidRow(column(3, selectInput("mk_fmt", NULL, c("pdf", "png", "svg"))),
+                   column(3, numericInput("mk_w", "幅(in)", 10, min = 2)),
+                   column(3, numericInput("mk_h", "高さ(in)", 8, min = 2)),
+                   column(3, br(), downloadButton("mk_dl", "図を保存"))))
+          ),
           hr(),
           h4("細胞型の注釈"),
           div(class = "step-help", "「名前」の列をダブルクリックして入力し、保存すると cell_type 列に入ります。"),
@@ -421,9 +447,20 @@ app_ui <- function() {
           width = 9,
           uiOutput("cc_status"),
           fluidRow(
-            column(6, plotOutput("cc_circle", height = 520)),
-            column(6, plotOutput("cc_bubble", height = 520))
-          ),
+            column(5, selectInput("cc_plot_type", "図の種類", cellchat_plot_types, width = "100%")),
+            column(3, conditionalPanel("input.cc_plot_type == 'role_heatmap'",
+                                       numericInput("cc_top_pw", "表示するパスウェイ数", 30, min = 5, max = 100))),
+            column(4, conditionalPanel("input.cc_plot_type == 'river' || input.cc_plot_type == 'pattern_dot'",
+                                       fluidRow(column(6, selectInput("cc_pattern", "向き", c("送信" = "outgoing", "受信" = "incoming"))),
+                                                column(6, numericInput("cc_k", "パターン数", 3, min = 2, max = 10)))))),
+          uiOutput("cc_plot_help"),
+          plotOutput("cc_main", height = 650),
+          fluidRow(column(3, selectInput("cc_fmt", NULL, c("pdf", "png", "svg"))),
+                   column(3, numericInput("cc_w", "幅(in)", 10, min = 2)),
+                   column(3, numericInput("cc_h", "高さ(in)", 8, min = 2)),
+                   column(3, br(), downloadButton("cc_dl", "図を保存"))),
+          hr(),
+          h4("リガンド-受容体の表"),
           DT::DTOutput("cc_table")
         )
       )

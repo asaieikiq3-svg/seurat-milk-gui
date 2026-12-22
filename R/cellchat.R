@@ -130,3 +130,108 @@ cellchat_code <- function(group_col, categories, min_cells) {
     'cc <- netAnalysis_computeCentrality(cc, slot.name = "netP")',
     "lr <- subsetCommunication(cc)")
 }
+
+cellchat_plot_types <- c(
+  "全体のネットワーク (円)" = "circle",
+  "グループ間のヒートマップ" = "heatmap",
+  "リガンド-受容体のバブル図" = "bubble",
+  "コード図 (リガンド-受容体)" = "chord",
+  "パスウェイ内の寄与" = "contribution",
+  "送り手・受け手の役割 (ヒートマップ)" = "role_heatmap",
+  "送り手・受け手の役割 (散布図)" = "role_scatter",
+  "パスウェイの機能的な類似性" = "functional",
+  "通信パターン (river)" = "river",
+  "通信パターン (ドット)" = "pattern_dot"
+)
+
+# Steps that are computed once per CellChat object and cached in it.
+cellchat_add_functional <- function(cc) {
+  if (!is.null(cc@netP$similarity$functional$dr)) return(cc)
+  if (length(cc@netP$pathways) < 4) stop("機能的な類似性の解析には、有意なパスウェイが4つ以上必要です。")
+  cc <- CellChat::computeNetSimilarity(cc, type = "functional")
+  cc <- CellChat::netEmbedding(cc, type = "functional", umap.method = "uwot")
+  CellChat::netClustering(cc, type = "functional", do.parallel = FALSE)
+}
+
+cellchat_add_patterns <- function(cc, pattern = c("outgoing", "incoming"), k = 3) {
+  pattern <- match.arg(pattern)
+  key <- paste0(pattern, "_k", k)
+  if (identical(cc@options$seuratMilkGUI[[paste0("pattern_", pattern)]], key)) return(cc)
+  # NMF dispatches on generics looked up in the search path, so it must be attached
+  suppressPackageStartupMessages(require("NMF", character.only = TRUE, quietly = TRUE))
+  grDevices::pdf(NULL)                      # identifyCommunicationPatterns draws a heatmap
+  on.exit(grDevices::dev.off())
+  cc <- CellChat::identifyCommunicationPatterns(cc, pattern = pattern, k = k)
+  cc@options$seuratMilkGUI[[paste0("pattern_", pattern)]] <- key
+  cc
+}
+
+#' Draw one CellChat figure on the current device.
+#'
+#' @param type One of `cellchat_plot_types`.
+#' @param top_pathways Number of strongest pathways in the role heatmaps.
+#' @return Invisibly, the (possibly updated) CellChat object, because
+#'   "functional" and pattern plots cache their computations in it.
+cellchat_draw <- function(cc, type, pathway = NULL, sources = NULL, targets = NULL,
+                          measure = "weight", top_pathways = 30, pattern = "outgoing", k = 3) {
+  if (!is.null(pathway) && !nzchar(pathway)) pathway <- NULL
+  lv <- levels(cc@idents)
+  idx <- function(x) if (length(x)) match(x, lv) else seq_along(lv)
+  need_pathway <- function() if (is.null(pathway)) stop("左の「パスウェイ」で1つ選んでください。")
+  show <- function(p) { print(p); invisible(cc) }
+  switch(type,
+    circle = { cellchat_circle(cc, measure = measure, pathway = pathway); invisible(cc) },
+    heatmap = {
+      ht <- CellChat::netVisual_heatmap(cc, measure = if (measure == "count") "count" else "weight",
+                                        signaling = pathway)
+      ComplexHeatmap::draw(ht); invisible(cc)
+    },
+    bubble = show(cellchat_bubble(cc, sources, targets, pathway, top_n = 30)),
+    chord = {
+      # all pairs do not fit on one circle; default to the strongest pathways
+      sig <- if (is.null(pathway)) utils::head(cellchat_pathways(cc), 3) else pathway
+      tryCatch(
+        CellChat::netVisual_chord_gene(cc, sources.use = idx(sources), targets.use = idx(targets),
+                                       signaling = sig, lab.cex = 0.6, legend.pos.x = 10,
+                                       title.name = paste(sig, collapse = ", ")),
+        error = function(e) stop("組み合わせが多すぎて描けません。パスウェイを1つ選ぶか、送り手・受け手を絞ってください。"))
+      invisible(cc)
+    },
+    contribution = { need_pathway(); show(CellChat::netAnalysis_contribution(cc, signaling = pathway)) },
+    role_heatmap = {
+      top <- utils::head(cellchat_pathways(cc), top_pathways)
+      h <- max(6, length(top) * 0.35)
+      ht1 <- CellChat::netAnalysis_signalingRole_heatmap(cc, pattern = "outgoing", signaling = top, height = h, width = 8, font.size = 7)
+      ht2 <- CellChat::netAnalysis_signalingRole_heatmap(cc, pattern = "incoming", signaling = top, height = h, width = 8, font.size = 7)
+      ComplexHeatmap::draw(ht1 + ht2); invisible(cc)
+    },
+    role_scatter = show(CellChat::netAnalysis_signalingRole_scatter(cc, signaling = pathway)),
+    functional = {
+      cc <- cellchat_add_functional(cc)
+      print(CellChat::netVisual_embedding(cc, type = "functional", label.size = 3)); invisible(cc)
+    },
+    river = {
+      if (!requireNamespace("ggalluvial", quietly = TRUE)) stop("ggalluvial が必要です: install.packages(\"ggalluvial\")")
+      suppressPackageStartupMessages(require("ggalluvial", character.only = TRUE))
+      cc <- cellchat_add_patterns(cc, pattern, k)
+      print(CellChat::netAnalysis_river(cc, pattern = pattern)); invisible(cc)
+    },
+    pattern_dot = {
+      cc <- cellchat_add_patterns(cc, pattern, k)
+      print(CellChat::netAnalysis_dot(cc, pattern = pattern)); invisible(cc)
+    },
+    stop("未知の図の種類です: ", type))
+}
+
+cellchat_plot_help <- c(
+  circle = "グループ間の相互作用の数または強さ。線が太いほど強い。パスウェイを選ぶと、そのパスウェイだけを表示します。",
+  heatmap = "送り手 (行) から受け手 (列) への相互作用の強さ。",
+  bubble = "選んだ送り手・受け手の組み合わせで、相互作用の強い上位30組のリガンド-受容体。",
+  chord = "送り手から受け手へのリガンド-受容体のつながり。パスウェイ未選択時は上位3パスウェイを表示します。送り手・受け手を絞ると読みやすくなります。",
+  contribution = "選んだパスウェイの中で、各リガンド-受容体の組がどれだけ寄与しているか。",
+  role_heatmap = "各グループが、どのパスウェイでシグナルを送る (左) / 受ける (右) 役割が強いか。上位のパスウェイのみ表示。",
+  role_scatter = "各グループの送信の強さ (横軸) と受信の強さ (縦軸)。主な送り手・受け手が分かります。",
+  functional = "送り手と受け手の組み合わせが似ているパスウェイを近くに配置し、機能的なまとまりとして色分けします (Jin et al. 2021)。",
+  river = "グループとパスウェイを少数の「通信パターン」にまとめ、どのグループがどのパターンを使うかを示します (NMF)。",
+  pattern_dot = "通信パターンへの各グループ・各パスウェイの寄与。"
+)

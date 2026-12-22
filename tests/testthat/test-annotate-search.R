@@ -37,7 +37,7 @@ test_that("hierarchical labels follow compartment -> type -> subtype", {
   tab <- label_groups(scored, rep(c("0", "1"), each = 3))
   expect_equal(tab$label, c("B cell", "Pi16"))
   expect_equal(tab$compartment, c("Immune", "Mesenchymal"))
-  expect_equal(unname(label_cells(scored)), rep(c("B cell", "Fibroblast"), each = 3))
+  expect_equal(unname(label_cells(scored)), rep(c("B cell", "Pi16"), each = 3))  # per-cell labels reach subtypes
 })
 
 test_that("ARI and marker specificity behave as expected", {
@@ -108,4 +108,55 @@ test_that("an annotated Seurat object becomes a SingleR reference", {
   expect_setequal(unique(ref$label), c("TRC", "FDC"))           # "rare" dropped
   expect_equal(reference_label_columns(o)[1], "subset_label")
   expect_error(seurat_to_reference(o, "nope"), "nope")
+})
+
+test_that("per-cell labels reach subtypes and cross-lineage candidates are flagged", {
+  db <- data.frame(level = c("compartment", "compartment", "type", "type", "subtype", "subtype"),
+                   parent = c("", "", "Immune", "Mesenchymal", "Fibroblast", "Fibroblast"),
+                   label = c("Immune", "Mesenchymal", "Migratory DC", "Fibroblast", "TRC", "FDC"),
+                   stringsAsFactors = FALSE)
+  # cluster "0": compartment leans Immune, but FDC is the strongest set overall
+  sc <- rbind(matrix(c(0.3, 0.1, 0.2, 0.3, 0.1, 2.0), 3, 6, byrow = TRUE),
+              matrix(c(0, 1, 0, 1.2, 0.9, 0.0), 3, 6, byrow = TRUE))
+  colnames(sc) <- db$label; rownames(sc) <- paste0("c", 1:6)
+  scored <- list(scores = sc, db = db)
+  tab <- label_groups(scored, rep(c("0", "1"), each = 3))
+  expect_equal(tab$label[1], "Migratory DC")
+  expect_equal(tab$other_lineage[1], "FDC")
+  expect_equal(tab$confidence[1], "低")
+  expect_equal(unname(label_cells(scored)[4:6]), rep("TRC", 3))
+  m <- minority_labels(c(rep("A", 20), rep("B", 10)), c(rep("TRC", 16), rep("FDC", 4), rep("x", 10)), min_cells = 3)
+  expect_equal(m$minority, "FDC")
+  expect_equal(m$percent, 20)
+})
+
+test_that("marker plots build", {
+  d <- file.path(tempdir(), "mkplots")
+  make_fake_10x(d, n_cells = 150, n_genes = 600, seed = 12)
+  o <- suppressWarnings(run_pipeline(load_samples(scan_10x_dir(d), min_cells = 0, min_features = 0),
+                                     nfeatures = 200, dims = 6, resolution = 0.8, k = 10))
+  mk <- data.frame(cluster = rep(levels(o$seurat_clusters), each = 3),
+                   gene = sample(rownames(o), 3 * nlevels(o$seurat_clusters)),
+                   avg_log2FC = 1, p_val_adj = 1e-5, pct.1 = 0.5, pct.2 = 0.1)
+  g <- top_markers(mk, 2)
+  for (p in list(avg_heatmap(o, g, "seurat_clusters", TRUE), stacked_violin(o, g, "seurat_clusters"),
+                 composition_plot(o, "seurat_clusters", "sample"),
+                 volcano_plot(transform(mk, avg_log2FC = stats::rnorm(nrow(mk)), gene = gene)))) {
+    expect_s3_class(p, "ggplot")
+    expect_silent(ggplot2::ggplot_build(p))
+  }
+  expect_s3_class(cell_heatmap(o, g, "seurat_clusters"), "ggplot")
+})
+
+test_that("CellChat figures draw (skipped without CellChat)", {
+  skip_if_not_installed("CellChat")
+  f <- "/projects/sandbox/.devenv/scratch/cc.rds"
+  skip_if_not(file.exists(f))
+  cc <- readRDS(f)
+  grDevices::pdf(NULL); on.exit(grDevices::dev.off())
+  for (ty in setdiff(cellchat_plot_types, "contribution")) {
+    expect_no_error(cc <- cellchat_draw(cc, ty, sources = levels(cc@idents)[1:2], top_pathways = 20))
+  }
+  expect_error(cellchat_draw(cc, "contribution"), "パスウェイ")
+  expect_no_error(cellchat_draw(cc, "contribution", pathway = "COLLAGEN"))
 })
