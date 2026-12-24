@@ -9,7 +9,7 @@ app_ui <- function() {
     .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.7.0",
+    title = "Seurat × MILK GUI v0.8.0",
     id = "main_tabs",
     header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
@@ -137,7 +137,7 @@ app_ui <- function() {
           width = 9,
           uiOutput("pl_status"),
           fluidRow(
-            column(8, plotOutput("pl_umap", height = 520)),
+            column(8, plotOutput("pl_umap", height = 520), actionButton("board_pl", "図版に追加", icon = icon("plus"), class = "btn-sm")),
             column(4, plotOutput("pl_elbow", height = 260), plotOutput("pl_composition", height = 300))
           )
         )
@@ -190,7 +190,7 @@ app_ui <- function() {
       sidebarLayout(
         sidebarPanel(
           width = 3,
-          div(class = "step-help", "マウスのマーカー遺伝子セットのスコアから、クラスタごとに細胞型の候補を出します。結果は「9. マーカー・注釈」で確認・修正してください。"),
+          div(class = "step-help", "マウスのマーカー遺伝子セットのスコアから、クラスタごとに細胞型の候補を出します。結果は「10. マーカー・注釈」で確認・修正してください。"),
           checkboxGroupInput("ct_tissues", "組織", choices = tissue_keywords, selected = tissue_keywords),
           checkboxGroupInput("ct_lineages", "含まれる系統が分かっている場合 (例: CD45- の間質細胞なら間葉系と内皮)",
                              c("免疫" = "Immune", "内皮" = "Endothelial", "間葉系 (線維芽細胞など)" = "Mesenchymal", "上皮" = "Epithelial")),
@@ -227,8 +227,8 @@ app_ui <- function() {
           tableOutput("ct_minority"),
           radioButtons("ct_umap_level", "UMAPの色分け", c("クラスタ単位の推定" = "cluster", "細胞ごとの推定" = "cell"), inline = TRUE),
           fluidRow(
-            column(6, plotOutput("ct_umap", height = 520)),
-            column(6, plotOutput("ct_heat", height = 620))
+            column(6, plotOutput("ct_umap", height = 520), actionButton("board_ct_umap", "図版に追加", icon = icon("plus"), class = "btn-sm")),
+            column(6, plotOutput("ct_heat", height = 620), actionButton("board_ct_heat", "図版に追加", icon = icon("plus"), class = "btn-sm"))
           )
         )
       )
@@ -266,7 +266,7 @@ app_ui <- function() {
           uiOutput("sc_status"),
           fluidRow(
             column(6, plotOutput("sc_parent_umap", height = 460)),
-            column(6, plotOutput("sc_umap", height = 460))
+            column(6, plotOutput("sc_umap", height = 460), actionButton("board_sc", "図版に追加", icon = icon("plus"), class = "btn-sm"))
           ),
           h4("元のクラスタとの対応 (細胞数)"),
           tableOutput("sc_crosstab")
@@ -357,6 +357,7 @@ app_ui <- function() {
         ),
         mainPanel(
           width = 9,
+          actionButton("board_gv", "図版に追加", icon = icon("plus"), class = "btn-sm"),
           tabsetPanel(
             id = "gv_type",
             tabPanel("Feature plot", value = "feature", uiOutput("gv_feature_ui")),
@@ -373,9 +374,53 @@ app_ui <- function() {
       )
     ),
 
+    # 9. Gene set scores -------------------------------------------------------
+    tabPanel(
+      "9. 遺伝子セットのスコア", value = "score",
+      sidebarLayout(
+        sidebarPanel(
+          width = 3,
+          div(class = "step-help", "遺伝子セット (例: 炎症、低酸素、ECM) の発現をまとめて1つのスコアにし、細胞ごとに比べます。"),
+          selectizeInput("sg_sets", "使う遺伝子セット", choices = NULL, multiple = TRUE,
+                         options = list(plugins = list("remove_button"))),
+          fileInput("sg_gmt", "遺伝子セットを追加 (.gmt)", accept = c(".gmt", ".txt")),
+          textAreaInput("sg_custom", "その場で作るセット (1行目: 名前、2行目以降: 遺伝子)", rows = 3,
+                        placeholder = "My_ECM\nCol1a1 Col1a2 Col3a1 Fn1"),
+          selectInput("sg_method", "方法", scoring_methods),
+          actionButton("sg_run", "スコアを計算", class = "btn-primary"),
+          hr(),
+          selectInput("sg_show", "表示するスコア", choices = NULL),
+          selectInput("sg_group", "グループ", choices = "seurat_clusters"),
+          selectInput("sg_split", "分割 (バイオリン)", choices = c("なし" = "")),
+          hr(),
+          strong("条件間の比較 (サンプルを反復)"),
+          fluidRow(column(6, selectInput("sg_ref", "基準", choices = NULL)),
+                   column(6, selectInput("sg_test", "比較", choices = NULL))),
+          actionButton("sg_cmp_run", "スコアを比較")
+        ),
+        mainPanel(
+          width = 9,
+          uiOutput("sg_status"),
+          fluidRow(column(5, selectInput("sg_plot", "図の種類",
+                                         c("UMAP" = "umap", "バイオリン図" = "violin",
+                                           "全スコアのヒートマップ (グループ平均)" = "heatmap",
+                                           "条件間の比較 (サンプル平均)" = "compare")))),
+          uiOutput("sg_help"),
+          plotOutput("sg_plot_out", height = 560),
+          actionButton("board_sg", "図版に追加", icon = icon("plus"), class = "btn-sm"),
+          fluidRow(column(3, selectInput("sg_fmt", NULL, c("pdf", "png", "svg"))),
+                   column(3, numericInput("sg_w", "幅(in)", 9, min = 2)),
+                   column(3, numericInput("sg_h", "高さ(in)", 6, min = 2)),
+                   column(3, br(), downloadButton("sg_dl", "図を保存"))),
+          tableOutput("sg_used"),
+          tableOutput("sg_cmp_table")
+        )
+      )
+    ),
+
     # 6. Markers & annotation ----------------------------------------------------
     tabPanel(
-      "9. マーカー・注釈", value = "markers",
+      "10. マーカー・注釈", value = "markers",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -406,6 +451,7 @@ app_ui <- function() {
                 column(3, checkboxInput("mk_plot_cluster", "遺伝子を類似度で並べる", FALSE))),
               uiOutput("mk_plot_help"),
               uiOutput("mk_plot_ui"),
+              actionButton("board_mk", "図版に追加", icon = icon("plus"), class = "btn-sm"),
               fluidRow(column(3, selectInput("mk_fmt", NULL, c("pdf", "png", "svg"))),
                    column(3, numericInput("mk_w", "幅(in)", 10, min = 2)),
                    column(3, numericInput("mk_h", "高さ(in)", 8, min = 2)),
@@ -422,7 +468,7 @@ app_ui <- function() {
 
     # 10. Condition comparison -------------------------------------------------
     tabPanel(
-      "10. 条件間の比較", value = "compare",
+      "11. 条件間の比較", value = "compare",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -461,6 +507,7 @@ app_ui <- function() {
                                                "細胞型ごとの発現差遺伝子数" = "summary", "選んだ遺伝子 (サンプル別)" = "gene"))),
                        column(4, selectizeInput("cmp_de_gene", "遺伝子 (表の行をクリックでも選択)", choices = NULL))),
               plotOutput("cmp_de_plot_out", height = 520),
+              actionButton("board_de", "図版に追加", icon = icon("plus"), class = "btn-sm"),
               fluidRow(column(3, selectInput("cmp_de_fmt", NULL, c("pdf", "png", "svg"))),
                      column(3, numericInput("cmp_de_w", "幅(in)", 8, min = 2)),
                      column(3, numericInput("cmp_de_h", "高さ(in)", 6, min = 2)),
@@ -470,6 +517,7 @@ app_ui <- function() {
             tabPanel("細胞組成", value = "comp",
               uiOutput("cmp_comp_status"),
               plotOutput("cmp_comp_plot", height = 600),
+              actionButton("board_comp", "図版に追加", icon = icon("plus"), class = "btn-sm"),
               fluidRow(column(3, selectInput("cmp_comp_fmt", NULL, c("pdf", "png", "svg"))),
                      column(3, numericInput("cmp_comp_w", "幅(in)", 8, min = 2)),
                      column(3, numericInput("cmp_comp_h", "高さ(in)", 6, min = 2)),
@@ -478,6 +526,7 @@ app_ui <- function() {
             tabPanel("遺伝子セット (GSEA)", value = "gsea",
               uiOutput("cmp_gsea_status"),
               plotOutput("cmp_gsea_plot", height = 520),
+              actionButton("board_gsea", "図版に追加", icon = icon("plus"), class = "btn-sm"),
               fluidRow(column(3, selectInput("cmp_gsea_fmt", NULL, c("pdf", "png", "svg"))),
                      column(3, numericInput("cmp_gsea_w", "幅(in)", 8, min = 2)),
                      column(3, numericInput("cmp_gsea_h", "高さ(in)", 6, min = 2)),
@@ -490,7 +539,7 @@ app_ui <- function() {
 
     # 11. Cell-cell communication ----------------------------------------------
     tabPanel(
-      "11. 細胞間相互作用", value = "cci",
+      "12. 細胞間相互作用", value = "cci",
       sidebarLayout(
         sidebarPanel(
           width = 3,
@@ -525,6 +574,7 @@ app_ui <- function() {
                                                 column(6, numericInput("cc_k", "パターン数", 3, min = 2, max = 10)))))),
           uiOutput("cc_plot_help"),
           plotOutput("cc_main", height = 650),
+          actionButton("board_cc", "図版に追加", icon = icon("plus"), class = "btn-sm"),
           fluidRow(column(3, selectInput("cc_fmt", NULL, c("pdf", "png", "svg"))),
                    column(3, numericInput("cc_w", "幅(in)", 10, min = 2)),
                    column(3, numericInput("cc_h", "高さ(in)", 8, min = 2)),
@@ -542,6 +592,7 @@ app_ui <- function() {
             fluidRow(column(6, selectInput("ccc_plot_type", "図の種類", cellchat_compare_types, width = "100%"))),
             uiOutput("ccc_help"),
             plotOutput("ccc_main", height = 650),
+            actionButton("board_ccc", "図版に追加", icon = icon("plus"), class = "btn-sm"),
             fluidRow(column(3, selectInput("ccc_fmt", NULL, c("pdf", "png", "svg"))),
                      column(3, numericInput("ccc_w", "幅(in)", 10, min = 2)),
                      column(3, numericInput("ccc_h", "高さ(in)", 8, min = 2)),
@@ -551,9 +602,42 @@ app_ui <- function() {
       )
     ),
 
+    # 13. Figure board ---------------------------------------------------------
+    tabPanel(
+      "13. 図版", value = "board",
+      sidebarLayout(
+        sidebarPanel(
+          width = 3,
+          div(class = "step-help", "各タブの「図版に追加」で集めた図を並べ、パネル記号 (A, B, ...) 付きの1枚の図として保存します。"),
+          numericInput("bd_ncol", "列数", 2, min = 1, max = 6),
+          textAreaInput("bd_layout", "自由なレイアウト (任意)", rows = 3,
+                        placeholder = "AAB\nCDD\n(文字1つ = 図1枚、# = 空白)"),
+          uiOutput("bd_layout_check"),
+          selectInput("bd_tags", "パネル記号", tag_styles),
+          numericInput("bd_tag_size", "パネル記号の大きさ", 16, min = 6, max = 40),
+          textInput("bd_title", "図のタイトル (任意)", ""),
+          hr(),
+          fluidRow(column(4, selectInput("bd_fmt", NULL, c("pdf", "png", "svg"))),
+                   column(4, numericInput("bd_w", "幅(in)", 14, min = 2)),
+                   column(4, numericInput("bd_h", "高さ(in)", 10, min = 2))),
+          numericInput("bd_dpi", "dpi (png)", 300, min = 72),
+          downloadButton("bd_dl", "図版を保存", class = "btn-primary"),
+          br(), br(),
+          actionButton("bd_clear", "図版を空にする")
+        ),
+        mainPanel(
+          width = 9,
+          uiOutput("bd_list"),
+          hr(),
+          div(class = "step-help", "プレビューは画面の大きさに合わせて縮小しています。保存時は左の幅・高さで描きます。CellChatのヒートマップ類は、縮小で文字が切れないよう 300 dpi の画像として取り込みます (他の図はベクター形式のまま)。"),
+          plotOutput("bd_preview", height = 760)
+        )
+      )
+    ),
+
     # 7. Export -----------------------------------------------------------------
     tabPanel(
-      "12. 保存", value = "export",
+      "14. 保存", value = "export",
       fluidPage(
         h4("結果の保存"),
         downloadButton("dl_rds", "Seuratオブジェクト (.rds)"),

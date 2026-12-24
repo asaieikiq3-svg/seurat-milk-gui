@@ -96,6 +96,12 @@ server_subcluster <- function(input, output, session, rv, add_script) {
     as.data.frame.matrix(tab)
   }, rownames = TRUE)
 
+  observeEvent(input$board_sc, {
+    p <- rv$sub_preview
+    req(p)
+    session$userData$board_add(sprintf("Subclusters: %s", p$name), cluster_plot(p$obj) + ggplot2::labs(title = p$name))
+  })
+
   observeEvent(input$sc_enter, {
     p <- rv$sub_preview
     req(p)
@@ -287,6 +293,29 @@ server_cellchat <- function(input, output, session, rv, add_script) {
     o <- cm@options$seuratMilkGUI
     div(class = "status-box", sprintf("%s (基準) と %s を比較。グループ %d 個。", o$conditions[1], o$conditions[2], nlevels(cm@idents$joint)))
   })
+  observeEvent(input$board_ccc, {
+    cm <- rv$cellchat_cmp
+    req(cm)
+    type <- input$ccc_plot_type; src <- input$cc_sources; tgt <- input$cc_targets
+    meas <- input$cc_measure; pw <- input$cc_pathway
+    session$userData$board_add(sprintf("CellChat comparison: %s", names(cellchat_compare_types)[cellchat_compare_types == type]),
+                               function() cellchat_compare_draw(cm, type, src, tgt, meas, pw),
+                               kind = cellchat_kind(type))
+  })
+  observeEvent(input$board_cc, {
+    cc <- rv$cellchat
+    req(cc)
+    store <- rv$cellchat_cache_store
+    if (!is.null(store) && identical(store@net$weight, cc@net$weight)) cc <- store
+    type <- input$cc_plot_type
+    args <- list(pathway = input$cc_pathway, sources = input$cc_sources, targets = input$cc_targets,
+                 measure = input$cc_measure, top_pathways = input$cc_top_pw, pattern = input$cc_pattern, k = input$cc_k)
+    session$userData$board_add(sprintf("CellChat: %s%s", names(cellchat_plot_types)[cellchat_plot_types == type],
+                                       if (nzchar(input$cc_pathway)) paste0(" (", input$cc_pathway, ")") else ""),
+                               function() do.call(cellchat_draw, c(list(cc, type), args)),
+                               kind = cellchat_kind(type))
+  })
+
   output$ccc_help <- renderUI(div(class = "step-help", cellchat_compare_help[[input$ccc_plot_type]]))
   ccc_draw <- function() {
     cm <- rv$cellchat_cmp

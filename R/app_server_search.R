@@ -116,6 +116,20 @@ server_celltype <- function(input, output, session, rv, add_script) {
       ggplot2::labs(title = if (col == "predicted_type") "Predicted cell types (per cluster)" else "Predicted cell types (per cell)")
   }, res = 96)
 
+  observeEvent(input$board_ct_umap, {
+    obj <- rv$obj
+    req(rv$celltype, obj)
+    col <- if (identical(input$ct_umap_level, "cell")) "predicted_type_cell" else "predicted_type"
+    session$userData$board_add(sprintf("Predicted cell types (%s)", if (col == "predicted_type") "cluster" else "cell"),
+                               cluster_plot(obj, group_by = col) + Seurat::NoLegend())
+  })
+  observeEvent(input$board_ct_heat, {
+    res <- rv$celltype
+    req(res, rv$obj)
+    session$userData$board_add("Marker set scores",
+                               marker_score_heatmap(res$scored, rv$obj[[res$group_by, drop = TRUE]], res$clusters, max_sets = 35))
+  })
+
   output$ct_minority <- renderTable({
     res <- rv$celltype
     obj <- rv$obj

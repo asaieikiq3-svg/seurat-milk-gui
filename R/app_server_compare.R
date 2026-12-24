@@ -229,4 +229,13 @@ server_compare <- function(input, output, session, rv, add_script) {
     r$NES <- round(r$NES, 2); r$pval <- signif(r$pval, 3); r$padj <- signif(r$padj, 3)
     DT::datatable(r, rownames = FALSE, filter = "top", options = list(pageLength = 15, scrollX = TRUE))
   })
+
+  board <- function(title, f) {
+    p <- tryCatch(f(), error = function(e) NULL)
+    if (is.null(p)) { showNotification("先に解析を実行してください。", type = "warning"); return() }
+    session$userData$board_add(title, p)
+  }
+  observeEvent(input$board_de, board(sprintf("DE %s vs %s: %s (%s)", rv$de$test, rv$de$ref, input$cmp_de_group, input$cmp_de_plot), de_plot))
+  observeEvent(input$board_comp, board("Composition", comp_plot))
+  observeEvent(input$board_gsea, board(sprintf("GSEA: %s", rv$gsea$group), gsea_fig))
 }

@@ -204,7 +204,7 @@ app_server <- function(input, output, session) {
         n_s <- length(st$samples)
         rv$load_msg <- sprintf("%d 細胞 × %d 遺伝子、サンプル %d 個: %s%s",
                                st$n_cells, st$n_genes, n_s, paste(st$samples, collapse = ", "),
-                               if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜11 に進めます。" else
+                               if (processed) "\n解析済みのデータです (UMAPとクラスタあり)。QCと解析を省略して 4〜13 に進めます。" else
                                  paste0("\n次に「2. QC」で閾値を決めてください。",
                                         if (n_s > 1) "サンプルが複数あるので、「3. 解析」でバッチ補正 (Harmony) を使うことをおすすめします。" else ""))
         if (!processed) updateNavbarPage(session, "main_tabs", "qc")
@@ -762,17 +762,22 @@ app_server <- function(input, output, session) {
       plot <- if (per_page) {
         if (type == "feature") feature_plot_r(combine = FALSE)
         else lapply(gv_genes(), function(g) violin_r(genes = g))
-      } else switch(type,
+      } else gv_current_plot()
+      save_plot_file(plot, file, format = if (per_page) "pdf" else input$gv_fmt,
+                     width = input$gv_w, height = input$gv_h, dpi = input$gv_dpi)
+    }
+  )
+
+  gv_current_plot <- function() {
+    type <- input$gv_type
+    switch(type,
         feature = feature_plot_r(),
         violin = violin_r(),
         dot = dot_plot(gv_ready(), gv_genes(), group_by = input$gv_group_by),
         cluster = cluster_plot(rv$obj, group_by = input$gv_group_by, reduction = input$gv_reduction,
                                split_by = input$gv_split_by),
         composition = composition_plot(rv$obj, input$gv_group_by, input$gv_comp_split, input$gv_comp_pos))
-      save_plot_file(plot, file, format = if (per_page) "pdf" else input$gv_fmt,
-                     width = input$gv_w, height = input$gv_h, dpi = input$gv_dpi)
-    }
-  )
+  }
 
   # --- 6. Markers & annotation ----------------------------------------------
   observeEvent(list(rv$obj, input$mk_group_by), {
@@ -957,6 +962,9 @@ app_server <- function(input, output, session) {
     showNotification("cell_type を保存しました。「8. 遺伝子の可視化」の色分けで選べます。", type = "message")
   })
 
+  server_board(input, output, session, rv)
+  board_add <- session$userData$board_add
+  server_scoring(input, output, session, rv, add_script)
   server_celltype(input, output, session, rv, add_script)
   server_search(input, output, session, rv, add_script)
   server_subcluster(input, output, session, rv, add_script)
@@ -964,6 +972,23 @@ app_server <- function(input, output, session) {
   server_custom_reference(input, output, session, rv)
   server_cellchat(input, output, session, rv, add_script)
   server_compare(input, output, session, rv, add_script)
+
+  # --- figure board buttons ---------------------------------------------------
+  observeEvent(input$board_pl, {
+    req(rv$obj)
+    board_add(sprintf("UMAP: %s", input$pl_group_by),
+              cluster_plot(rv$obj, group_by = input$pl_group_by, split_by = input$pl_split_by))
+  })
+  observeEvent(input$board_gv, {
+    p <- tryCatch(gv_current_plot(), error = function(e) NULL)
+    if (is.null(p)) { showNotification("先に図を表示してください。", type = "warning"); return() }
+    board_add(sprintf("%s: %s", input$gv_type, paste(utils::head(input$gv_genes, 4), collapse = ", ")), p)
+  })
+  observeEvent(input$board_mk, {
+    p <- tryCatch(mk_plot(), error = function(e) NULL)
+    if (is.null(p)) { showNotification("先にマーカー遺伝子を探してください。", type = "warning"); return() }
+    board_add(sprintf("Markers: %s", input$mk_plot_type), p, kind = "grid")
+  })
 
   # --- 9. Export ------------------------------------------------------------
   full_script <- reactive({

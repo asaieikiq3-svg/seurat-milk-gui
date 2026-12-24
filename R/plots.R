@@ -61,10 +61,18 @@ dot_plot <- function(obj, genes, group_by = "seurat_clusters", base_size = 12) {
 cluster_plot <- function(obj, group_by = "seurat_clusters", reduction = "umap",
                          label = TRUE, pt_size = NULL, split_by = NULL) {
   if (!is.null(split_by) && !nzchar(split_by)) split_by <- NULL
+  # empty or missing labels break Seurat's cluster labelling
+  title <- group_by
+  g <- as.character(obj[[group_by, drop = TRUE]])
+  if (anyNA(g) || any(!nzchar(g))) {
+    g[is.na(g) | !nzchar(g)] <- "Unlabeled"
+    obj$.group_plot <- g
+    group_by <- ".group_plot"
+  }
   Seurat::DimPlot(obj, reduction = reduction, group.by = group_by, label = label,
                   repel = TRUE, pt.size = pt_size, split.by = split_by,
                   raster = ncol(obj) > 1e5) +
-    clean_theme()
+    ggplot2::labs(title = title) + clean_theme()
 }
 
 # QC histogram with threshold lines. `metric` is a column of `meta`.
