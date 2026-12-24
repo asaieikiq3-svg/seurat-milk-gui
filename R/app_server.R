@@ -972,6 +972,7 @@ app_server <- function(input, output, session) {
   server_custom_reference(input, output, session, rv)
   server_cellchat(input, output, session, rv, add_script)
   server_compare(input, output, session, rv, add_script)
+  server_session(input, output, session, rv)
 
   # --- figure board buttons ---------------------------------------------------
   observeEvent(input$board_pl, {

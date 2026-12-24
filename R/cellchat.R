@@ -265,6 +265,8 @@ run_cellchat_compare <- function(obj, groups, condition, conditions, progress = 
 }
 
 cellchat_compare_types <- c(
+  "変化したパスウェイ (まとめ)" = "pathway_change",
+  "変化したリガンド-受容体 (まとめ)" = "lr_change",
   "相互作用の総数・総強度" = "bar",
   "相互作用の差 (円、赤 = 増加)" = "diff_circle",
   "相互作用の差 (ヒートマップ)" = "diff_heatmap",
@@ -274,6 +276,8 @@ cellchat_compare_types <- c(
 )
 
 cellchat_compare_help <- c(
+  pathway_change = "情報量 (通信確率の合計) が条件間で有意に変化したパスウェイ。右 = 2番目の条件で増加、左 = 減少。only は一方の条件でのみ検出。細胞数不足で除外したグループによる見かけの変化は除いています (下の表の「備考」)。",
+  lr_change = "通信確率の差が大きいリガンド-受容体の組 (送り手 → 受け手)。左の送り手・受け手・パスウェイで絞り込めます。細胞数不足で一方の条件では解析されていない組は除いています。",
   bar = "条件ごとの、推定された相互作用の数と強さの合計。",
   diff_circle = "2番目の条件で増えた相互作用 (赤) と減った相互作用 (青)。線が太いほど差が大きい。",
   diff_heatmap = "送り手 (行) から受け手 (列) への相互作用の強さの差。上と右の棒は合計。",
@@ -288,6 +292,8 @@ cellchat_compare_draw <- function(cm, type, sources = NULL, targets = NULL, meas
   lv <- levels(cm@idents$joint)
   idx <- function(x) if (length(x)) match(x, lv) else seq_along(lv)
   switch(type,
+    pathway_change = print(cellchat_pathway_change_plot(cellchat_pathway_changes(cm))),
+    lr_change = print(cellchat_lr_change_plot(cellchat_lr_changes(cm), sources = sources, targets = targets, pathway = pathway)),
     bar = print(patchwork::wrap_plots(
       CellChat::compareInteractions(cm, show.legend = FALSE, group = 1:2, measure = "count"),
       CellChat::compareInteractions(cm, show.legend = FALSE, group = 1:2, measure = "weight"))),
@@ -309,4 +315,152 @@ cellchat_compare_draw <- function(cm, type, sources = NULL, targets = NULL, meas
     },
     stop("未知の図の種類です: ", type))
   invisible(NULL)
+}
+
+#' Change of each pathway between the two conditions of a merged object.
+#'
+#' Information flow = sum of communication probabilities of the pathway
+#' (CellChat rankNet). The p-value is CellChat's paired Wilcoxon test over the
+#' communication probabilities of all group pairs.
+cellchat_pathway_changes <- function(cm, p_cut = 0.05, eps = 1e-4) {
+  cond <- cm@options$seuratMilkGUI$conditions
+  if (is.null(cond)) cond <- names(cm@net)
+  grDevices::pdf(NULL); on.exit(grDevices::dev.off())
+  r <- CellChat::rankNet(cm, mode = "comparison", stacked = TRUE, do.stat = TRUE, return.data = TRUE)$signaling.contribution
+  r$name <- as.character(r$name); r$group <- as.character(r$group)
+  ref <- r[r$group == cond[1], ]; test <- r[r$group == cond[2], ]
+  pw <- union(ref$name, test$name)
+  out <- data.frame(pathway = pw,
+                    flow_ref = ref$contribution[match(pw, ref$name)],
+                    flow_test = test$contribution[match(pw, test$name)],
+                    pvalue = ref$pvalues[match(pw, ref$name)], stringsAsFactors = FALSE)
+  out$flow_ref[is.na(out$flow_ref)] <- 0; out$flow_test[is.na(out$flow_test)] <- 0
+  out$log2FC <- log2((out$flow_test + eps) / (out$flow_ref + eps))
+  sig <- !is.na(out$pvalue) & out$pvalue < p_cut
+  out$change <- ifelse(out$flow_ref == 0 & out$flow_test > 0, paste(cond[2], "のみ"),
+                ifelse(out$flow_test == 0 & out$flow_ref > 0, paste(cond[1], "のみ"),
+                ifelse(sig & out$log2FC > 0, paste(cond[2], "で増加"),
+                ifelse(sig & out$log2FC < 0, paste(cond[2], "で減少"), "有意差なし"))))
+  # Changes that come mostly from groups excluded in one condition (too few
+  # cells) are not real differences in signalling.
+  out$note <- ""
+  lc <- tryCatch(cellchat_lr_changes(cm), error = function(e) NULL)
+  if (!is.null(lc)) {
+    tot <- tapply(abs(lc$diff), lc$pathway, sum)
+    art <- tapply(abs(lc$diff) * (lc$note != ""), lc$pathway, sum)
+    frac <- art[out$pathway] / tot[out$pathway]
+    out$note[!is.na(frac) & frac > 0.5] <- "変化の大半が細胞数不足で除外したグループによる"
+  }
+  out <- out[order(out$change == "有意差なし", out$note != "", -abs(out$log2FC)), ]
+  rownames(out) <- NULL
+  attr(out, "conditions") <- cond
+  attr(out, "excluded") <- cm@options$seuratMilkGUI$excluded
+  out
+}
+
+#' One-paragraph summary of the comparison for the screen.
+cellchat_change_summary <- function(pc, lc, n = 5) {
+  cond <- attr(pc, "conditions")
+  real <- pc$note == ""
+  up <- pc$pathway[real & pc$change %in% c(paste(cond[2], "で増加"), paste(cond[2], "のみ"))]
+  down <- pc$pathway[real & pc$change %in% c(paste(cond[2], "で減少"), paste(cond[1], "のみ"))]
+  artifact <- pc$pathway[!real & pc$change != "有意差なし"]
+  ex <- attr(pc, "excluded")
+  ex_txt <- unlist(lapply(names(ex), function(k) if (length(ex[[k]])) sprintf("%s: %s", k, paste(ex[[k]], collapse = ", "))))
+  top_lr <- function(d) {
+    d <- utils::head(d[d$note == "", ], n)
+    if (!nrow(d)) return("なし")
+    paste(sprintf("%s (%s → %s)", d$interaction, d$source, d$target), collapse = ", ")
+  }
+  list(
+    up = sprintf("%sで強まったパスウェイ (%d): %s", cond[2], length(up), if (length(up)) paste(utils::head(up, 10), collapse = ", ") else "なし"),
+    down = sprintf("%sで弱まったパスウェイ (%d): %s", cond[2], length(down), if (length(down)) paste(utils::head(down, 10), collapse = ", ") else "なし"),
+    lr_up = sprintf("増加が大きいリガンド-受容体: %s", top_lr(lc[lc$diff > 0, ])),
+    lr_down = sprintf("減少が大きいリガンド-受容体: %s", top_lr(lc[lc$diff < 0, ])),
+    excluded = if (length(ex_txt)) paste0("細胞数不足で解析から除外したグループ: ", paste(ex_txt, collapse = " / "),
+                                       if (length(artifact)) sprintf("。次のパスウェイの変化は主にこのためで、上の一覧から除いています: %s",
+                                                                     paste(artifact, collapse = ", ")) else "") else NULL
+  )
+}
+
+#' Change of each ligand-receptor pair between conditions, per sender-receiver.
+#' Pairs significant in at least one condition are listed; a missing pair
+#' has probability 0 in that condition.
+cellchat_lr_changes <- function(cm, eps = 1e-6) {
+  cond <- cm@options$seuratMilkGUI$conditions
+  if (is.null(cond)) cond <- names(cm@net)
+  lr <- CellChat::subsetCommunication(cm)
+  key <- function(d) paste(d$source, d$target, d$interaction_name, sep = "\r")
+  a <- lr[[cond[1]]]; b <- lr[[cond[2]]]
+  keys <- union(key(a), key(b))
+  pick <- function(d, col) d[[col]][match(keys, key(d))]
+  parts <- do.call(rbind, strsplit(keys, "\r", fixed = TRUE))
+  both <- rbind(a, b)
+  info <- both[match(keys, key(both)), c("ligand", "receptor", "pathway_name")]
+  out <- data.frame(source = parts[, 1], target = parts[, 2], interaction = parts[, 3],
+                    ligand = info$ligand, receptor = info$receptor, pathway = info$pathway_name,
+                    prob_ref = pick(a, "prob"), prob_test = pick(b, "prob"), stringsAsFactors = FALSE)
+  out$prob_ref[is.na(out$prob_ref)] <- 0; out$prob_test[is.na(out$prob_test)] <- 0
+  out$diff <- out$prob_test - out$prob_ref
+  out$log2FC <- log2((out$prob_test + eps) / (out$prob_ref + eps))
+  out$change <- ifelse(out$prob_ref == 0, paste(cond[2], "のみ"),
+                ifelse(out$prob_test == 0, paste(cond[1], "のみ"),
+                ifelse(out$diff > 0, "増加", "減少")))
+  # a pair is absent if its sender/receiver had too few cells in that condition
+  ex <- cm@options$seuratMilkGUI$excluded
+  out$note <- ""
+  for (k in 1:2) {
+    e <- ex[[cond[k]]]
+    if (!length(e)) next
+    zero <- if (k == 1) out$prob_ref == 0 else out$prob_test == 0
+    hit <- zero & (out$source %in% e | out$target %in% e)
+    out$note[hit] <- sprintf("%sで細胞数不足のため未解析", cond[k])
+  }
+  out <- out[order(-abs(out$diff)), ]
+  rownames(out) <- NULL
+  attr(out, "conditions") <- cond
+  attr(out, "excluded") <- ex
+  out
+}
+
+#' Pathways with the largest changes (log2 ratio of information flow).
+cellchat_pathway_change_plot <- function(pc, top = 15) {
+  cond <- attr(pc, "conditions")
+  d <- pc[pc$change != "有意差なし" & pc$note == "", , drop = FALSE]
+  if (!nrow(d)) stop("有意に変化したパスウェイはありません。")
+  d <- rbind(utils::head(d[d$log2FC > 0, ], top), utils::head(d[d$log2FC < 0, ], top))
+  lim <- max(abs(d$log2FC[is.finite(d$log2FC)]))
+  d$shown <- pmax(pmin(d$log2FC, lim), -lim)
+  d$pathway <- factor(d$pathway, levels = d$pathway[order(d$shown)])
+  ggplot2::ggplot(d, ggplot2::aes(x = .data$shown, y = .data$pathway, fill = .data$shown > 0)) +
+    ggplot2::geom_col(width = 0.7) +
+    ggplot2::geom_vline(xintercept = 0, color = "grey40") +
+    ggplot2::geom_text(ggplot2::aes(label = ifelse(grepl("のみ", .data$change), "only", ""),
+                                    hjust = ifelse(.data$shown > 0, -0.2, 1.2)), size = 3) +
+    ggplot2::scale_fill_manual(values = c(`TRUE` = "#D7301F", `FALSE` = "#2C7FB8"),
+                               labels = c(`TRUE` = paste("Up in", cond[2]), `FALSE` = paste("Down in", cond[2])), name = NULL) +
+    ggplot2::labs(x = sprintf("log2 information flow (%s / %s)", cond[2], cond[1]), y = NULL,
+                  title = "Pathways changed between conditions (CellChat, p < 0.05)") +
+    ggplot2::theme_minimal(base_size = 11)
+}
+
+#' Ligand-receptor pairs (sender -> receiver) with the largest changes.
+cellchat_lr_change_plot <- function(lc, top = 15, sources = NULL, targets = NULL, pathway = NULL) {
+  cond <- attr(lc, "conditions")
+  lc <- lc[lc$note == "", , drop = FALSE]
+  if (length(sources)) lc <- lc[lc$source %in% sources, ]
+  if (length(targets)) lc <- lc[lc$target %in% targets, ]
+  if (!is.null(pathway) && nzchar(pathway)) lc <- lc[lc$pathway == pathway, ]
+  if (!nrow(lc)) stop("この条件に合うリガンド-受容体の組がありません。")
+  d <- rbind(utils::head(lc[lc$diff > 0, ], top), utils::head(lc[lc$diff < 0, ], top))
+  d$label <- sprintf("%s  (%s -> %s)", d$interaction, d$source, d$target)
+  d$label <- factor(make.unique(d$label), levels = make.unique(d$label)[order(d$diff)])
+  ggplot2::ggplot(d, ggplot2::aes(x = .data$diff, y = .data$label)) +
+    ggplot2::geom_segment(ggplot2::aes(x = 0, xend = .data$diff, yend = .data$label), color = "grey60") +
+    ggplot2::geom_point(ggplot2::aes(size = pmax(.data$prob_ref, .data$prob_test), color = .data$pathway)) +
+    ggplot2::geom_vline(xintercept = 0, color = "grey40") +
+    ggplot2::scale_size_continuous(range = c(1.5, 5), name = "Max prob.") +
+    ggplot2::labs(x = sprintf("Change in communication probability (%s - %s)", cond[2], cond[1]), y = NULL,
+                  color = "Pathway", title = "Ligand-receptor pairs with the largest changes") +
+    ggplot2::theme_minimal(base_size = 10)
 }

@@ -9,7 +9,7 @@ app_ui <- function() {
     .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.8.2",
+    title = "Seurat × MILK GUI v0.9.0",
     id = "main_tabs",
     header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
@@ -595,6 +595,7 @@ app_ui <- function() {
                      column(3, selectInput("ccc_test", "比較する条件", choices = NULL)),
                      column(2, br(), actionButton("ccc_run", "比較を実行", class = "btn-primary"))),
             uiOutput("ccc_status"),
+            uiOutput("ccc_summary"),
             fluidRow(column(6, selectInput("ccc_plot_type", "図の種類", cellchat_compare_types, width = "100%"))),
             uiOutput("ccc_help"),
             plotOutput("ccc_main", height = 650),
@@ -602,7 +603,15 @@ app_ui <- function() {
             fluidRow(column(3, selectInput("ccc_fmt", NULL, c("pdf", "png", "svg"))),
                      column(3, numericInput("ccc_w", "幅(in)", 10, min = 2)),
                      column(3, numericInput("ccc_h", "高さ(in)", 8, min = 2)),
-                     column(3, br(), downloadButton("ccc_dl", "図を保存"))))
+                     column(3, br(), downloadButton("ccc_dl", "図を保存"))),
+            hr(),
+            tabsetPanel(
+              tabPanel("パスウェイの変化",
+                div(class = "step-help", "行をクリックすると、そのパスウェイを左の「パスウェイ」に設定します (バブル図・リガンド-受容体の図がそのパスウェイに絞られます)。"),
+                DT::DTOutput("ccc_pw_table"), downloadButton("ccc_pw_csv", "表を保存 (.csv)")),
+              tabPanel("リガンド-受容体の変化",
+                div(class = "step-help", "左の送り手・受け手・パスウェイで絞り込まれます。「備考」に記載がある組は、細胞数不足で一方の条件では解析されていません。"),
+                DT::DTOutput("ccc_lr_table"), downloadButton("ccc_lr_csv", "表を保存 (.csv)"))))
           )
         )
       )
@@ -645,6 +654,25 @@ app_ui <- function() {
     tabPanel(
       "14. 保存", value = "export",
       fluidPage(
+        h4("作業状態の保存と再開"),
+        div(class = "step-help", "サブクラスタリング、CellChat、発現差などの計算結果と図版を含む作業状態を1つのファイル (.rds) に保存し、後で続きから再開できます。"),
+        fluidRow(
+          column(6,
+            textInput("ss_path", "保存先のファイル", file.path(default_session_dir(), "session.rds"), width = "100%"),
+            checkboxInput("ss_raw", "QC前のデータも含める (QCをやり直す場合に必要、ファイルが大きくなります)", TRUE),
+            checkboxInput("ss_fast", "圧縮しない (保存・読み込みが速く、ファイルは大きい)", FALSE),
+            actionButton("ss_save", "このファイルに保存", class = "btn-primary"),
+            downloadButton("ss_download", "ダウンロードで保存"),
+            br(), br(),
+            checkboxInput("ss_auto", "時間のかかる計算が終わるたびに、上のファイルへ自動保存する", FALSE),
+            uiOutput("ss_status")),
+          column(6,
+            textInput("ss_load_path", "読み込むファイルのパス", file.path(default_session_dir(), "session.rds"), width = "100%"),
+            actionButton("ss_load", "パスから再開", class = "btn-success"),
+            fileInput("ss_upload", "またはファイルを選んで再開", accept = ".rds"),
+            uiOutput("ss_load_status"))
+        ),
+        hr(),
         h4("結果の保存"),
         downloadButton("dl_rds", "Seuratオブジェクト (.rds)"),
         downloadButton("dl_meta", "メタデータ (.csv)"),

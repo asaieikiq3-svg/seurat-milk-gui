@@ -275,6 +275,8 @@ server_cellchat <- function(input, output, session, rv, add_script) {
                                    min_cells = input$cc_min_cells,
                                    progress = function(l) incProgress(0.45, detail = l))
         rv$cellchat_cmp <- cm
+        all_pw <- unique(unlist(lapply(cm@netP, function(z) z$pathways)))
+        updateSelectInput(session, "cc_pathway", choices = c("全体" = "", all_pw))
         lv <- levels(cm@idents$joint)
         updateSelectizeInput(session, "cc_sources", choices = lv, selected = character(0))
         updateSelectizeInput(session, "cc_targets", choices = lv, selected = character(0))
@@ -315,6 +317,61 @@ server_cellchat <- function(input, output, session, rv, add_script) {
                                function() do.call(cellchat_draw, c(list(cc, type), args)),
                                kind = cellchat_kind(type))
   })
+
+  ccc_changes <- reactive({
+    cm <- rv$cellchat_cmp
+    req(cm)
+    list(pw = cellchat_pathway_changes(cm), lr = cellchat_lr_changes(cm))
+  })
+
+  output$ccc_summary <- renderUI({
+    req(rv$cellchat_cmp)
+    ch <- tryCatch(ccc_changes(), error = function(e) NULL)
+    if (is.null(ch)) return(NULL)
+    sm <- cellchat_change_summary(ch$pw, ch$lr)
+    tagList(
+      div(class = "status-box", style = "white-space: normal;",
+          strong(sm$up), br(), strong(sm$down), br(), sm$lr_up, br(), sm$lr_down),
+      if (!is.null(sm$excluded)) div(class = "warn-box", sm$excluded))
+  })
+
+  fmt_num <- function(d) { num <- vapply(d, is.numeric, logical(1)); d[num] <- lapply(d[num], signif, 3); d }
+
+  output$ccc_pw_table <- DT::renderDT({
+    ch <- ccc_changes()
+    cond <- attr(ch$pw, "conditions")
+    d <- fmt_num(ch$pw)
+    names(d) <- c("パスウェイ", paste("情報量", cond[1]), paste("情報量", cond[2]), "p", "log2比", "変化", "備考")
+    DT::datatable(d, rownames = FALSE, selection = "single", filter = "top", options = list(pageLength = 10, scrollX = TRUE)) |>
+      DT::formatStyle("変化", color = DT::styleEqual(unique(d[["変化"]]),
+        ifelse(grepl("増加|のみ", unique(d[["変化"]])) & !grepl(cond[1], unique(d[["変化"]])), "#D7301F",
+               ifelse(unique(d[["変化"]]) == "有意差なし", "grey", "#2C7FB8"))))
+  })
+  observeEvent(input$ccc_pw_table_rows_selected, {
+    pw <- ccc_changes()$pw$pathway[input$ccc_pw_table_rows_selected]
+    cm <- rv$cellchat_cmp
+    all_pw <- unique(unlist(lapply(cm@netP, function(z) z$pathways)))
+    updateSelectInput(session, "cc_pathway", choices = c("全体" = "", all_pw), selected = pw)
+  })
+
+  lr_view <- reactive({
+    lc <- ccc_changes()$lr
+    if (length(input$cc_sources)) lc <- lc[lc$source %in% input$cc_sources, ]
+    if (length(input$cc_targets)) lc <- lc[lc$target %in% input$cc_targets, ]
+    if (!is.null(input$cc_pathway) && nzchar(input$cc_pathway)) lc <- lc[lc$pathway == input$cc_pathway, ]
+    lc
+  })
+  output$ccc_lr_table <- DT::renderDT({
+    lc <- lr_view()
+    cond <- attr(ccc_changes()$lr, "conditions")
+    d <- fmt_num(lc[, c("source", "target", "ligand", "receptor", "pathway", "prob_ref", "prob_test", "diff", "log2FC", "change", "note")])
+    names(d) <- c("送り手", "受け手", "リガンド", "受容体", "パスウェイ", paste("確率", cond[1]), paste("確率", cond[2]), "差", "log2比", "変化", "備考")
+    DT::datatable(d, rownames = FALSE, filter = "top", options = list(pageLength = 10, scrollX = TRUE))
+  })
+  output$ccc_pw_csv <- downloadHandler(filename = "cellchat_pathway_changes.csv",
+    content = function(file) utils::write.csv(ccc_changes()$pw, file, row.names = FALSE))
+  output$ccc_lr_csv <- downloadHandler(filename = "cellchat_LR_changes.csv",
+    content = function(file) utils::write.csv(ccc_changes()$lr, file, row.names = FALSE))
 
   output$ccc_help <- renderUI(div(class = "step-help", cellchat_compare_help[[input$ccc_plot_type]]))
   ccc_draw <- function() {
