@@ -64,3 +64,25 @@ test_that("composition keeps the reference condition first and drops empty label
   expect_equal(levels(ct$proportions$condition), c("WT", "KO"))
   expect_false("" %in% ct$table$group)
 })
+
+test_that("design helpers: sample column candidates, guesses and setting conditions", {
+  o <- make_design_obj()
+  o$predicted_type <- o$cell_type
+  cand <- sample_column_candidates(o)
+  expect_equal(cand[1], "sample")
+  expect_false(any(c("cell_type", "predicted_type") %in% cand))
+  g <- sample_condition_guess(o, "sample", "condition")
+  expect_equal(g$condition, c("KO", "KO", "KO", "WT", "WT", "WT"))
+  bad <- sample_condition_guess(o, "sample", "cell_type")     # not one value per sample
+  expect_true(all(bad$n_values == 2) && all(bad$condition == ""))
+  o2 <- set_conditions(o, "sample", c(KO1 = "A", KO2 = "A", KO3 = "A", WT1 = "B", WT2 = "B", WT3 = "B"))
+  expect_equal(nrow(design_table(o2)), 6)
+  expect_error(set_conditions(o, "sample", c(KO1 = "A")), "入力されていない")
+  expect_error(set_conditions(o, "sample", c(KO1 = "", KO2 = "A", KO3 = "A", WT1 = "B", WT2 = "B", WT3 = "B")), "空")
+})
+
+test_that("control-like conditions come first", {
+  expect_equal(order_conditions(c("KO", "WT", "KO")), c("WT", "KO"))
+  expect_equal(order_conditions(c("LPS", "PBS")), c("PBS", "LPS"))
+  expect_equal(order_conditions(c("B", "A")), c("A", "B"))
+})

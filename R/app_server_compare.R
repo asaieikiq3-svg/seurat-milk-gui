@@ -7,30 +7,92 @@ server_compare <- function(input, output, session, rv, add_script) {
     obj <- rv$obj
     if (is.null(obj)) return()
     cols <- discrete_columns(obj)
-    pick <- function(id, pref) {
-      cur <- isolate(input[[id]])
-      if (!is.null(cur) && cur %in% cols) cur else intersect(c(pref, cols), cols)[1]
-    }
-    updateSelectInput(session, "cmp_sample", choices = cols, selected = pick("cmp_sample", "sample"))
-    updateSelectInput(session, "cmp_condition", choices = cols, selected = pick("cmp_condition", "condition"))
+    scols <- sample_column_candidates(obj)
+    cur <- isolate(input$cmp_sample)
+    updateSelectInput(session, "cmp_sample", choices = scols,
+                      selected = if (!is.null(cur) && cur %in% scols) cur else scols[1])
+    ccur <- isolate(input$cmp_condition)
+    updateSelectInput(session, "cmp_condition", choices = c("なし" = "", cols),
+                      selected = if (!is.null(ccur) && ccur %in% cols) ccur else if ("condition" %in% cols) "condition" else "")
+    gcur <- isolate(input$cmp_group)
     updateSelectInput(session, "cmp_group", choices = cols,
-                      selected = pick("cmp_group", c("cell_type", "predicted_type", "seurat_clusters")))
+                      selected = if (!is.null(gcur) && gcur %in% cols) gcur else intersect(c("cell_type", "predicted_type", "seurat_clusters", cols), cols)[1])
+    # use an existing consistent sample / condition pair without asking again
+    if (is.null(isolate(rv$design_sample_col)) && "condition" %in% colnames(obj[[]])) {
+      for (sc in scols) {
+        d <- tryCatch(design_table(obj, sc, "condition"), error = function(e) NULL)
+        if (!is.null(d) && length(unique(d$condition)) >= 2 && nrow(d) > length(unique(d$condition))) {
+          rv$design_sample_col <- sc
+          updateSelectInput(session, "cmp_sample", selected = sc)
+          break
+        }
+      }
+    }
   })
 
+  # Samples with a suggested condition, rebuilt when the sample or source column changes.
+  guess <- reactive({
+    obj <- rv$obj
+    req(obj, input$cmp_sample %in% colnames(obj[[]]))
+    src <- if (!is.null(input$cmp_condition) && input$cmp_condition != input$cmp_sample) input$cmp_condition else NULL
+    sample_condition_guess(obj, input$cmp_sample, src)
+  })
+
+  output$cmp_design_editor <- renderUI({
+    g <- guess()
+    if (nrow(g) > 60) return(div(class = "warn-box", sprintf("「%s」は値が %d 種類あり、サンプルの列ではなさそうです。", input$cmp_sample, nrow(g))))
+    mixed <- sum(g$n_values > 1)
+    tagList(
+      div(style = "max-height: 320px; overflow-y: auto; margin-bottom: 6px;",
+          fluidRow(column(6, strong("サンプル (細胞数)")), column(6, strong("条件"))),
+          lapply(seq_len(nrow(g)), function(i) fluidRow(
+            column(6, div(style = "padding-top: 7px; font-size: 90%; word-break: break-all;", sprintf("%s (%d)", g$sample[i], g$cells[i]))),
+            column(6, textInput(paste0("cmpc_", i), NULL, g$condition[i], placeholder = "例: WT"))))),
+      if (mixed) div(class = "warn-box", sprintf(
+        "「%s」の値はサンプルごとに1つに決まらないため (%d サンプル)、条件の列ではないようです。条件を直接入力してください。",
+        input$cmp_condition, mixed))
+    )
+  })
+
+  typed_conditions <- function() {
+    g <- guess()
+    v <- vapply(seq_len(nrow(g)), function(i) { x <- input[[paste0("cmpc_", i)]]; if (is.null(x)) "" else trimws(x) }, character(1))
+    stats::setNames(v, g$sample)
+  }
+
+  observeEvent(input$cmp_design_apply, {
+    tryCatch({
+      cond <- typed_conditions()
+      rv$obj <- set_conditions(rv$obj, input$cmp_sample, cond)
+      rv$design_sample_col <- input$cmp_sample
+      add_script("サンプルごとの条件", c(
+        sprintf("cond <- c(%s)", paste(sprintf('"%s" = "%s"', names(cond), cond), collapse = ", ")),
+        sprintf("obj$condition <- unname(cond[as.character(obj$%s)])", input$cmp_sample)))
+      showNotification("condition 列に条件を保存しました。", type = "message")
+    }, error = notify_error)
+  })
+
+  # The design used by every analysis: confirmed sample column + "condition".
   design <- reactive({
     obj <- rv$obj
-    req(obj, input$cmp_sample %in% colnames(obj[[]]), input$cmp_condition %in% colnames(obj[[]]))
-    tryCatch(design_table(obj, input$cmp_sample, input$cmp_condition), error = function(e) e)
+    req(obj)
+    sc <- rv$design_sample_col
+    if (is.null(sc) || !sc %in% colnames(obj[[]]) || !"condition" %in% colnames(obj[[]])) {
+      return(simpleError("ステップ1でサンプルごとの条件を入力し、「この条件で確定」を押してください。"))
+    }
+    tryCatch(design_table(obj, sc, "condition"), error = function(e) e)
   })
 
   observeEvent(design(), {
     d <- design()
     if (inherits(d, "error")) return()
-    lv <- sort(unique(d$condition))
+    lv <- order_conditions(d$condition)
     updateSelectInput(session, "cmp_ref", choices = lv,
-                      selected = if (isolate(input$cmp_ref) %in% lv) isolate(input$cmp_ref) else lv[1])
+                      selected = if (isTRUE(isolate(input$cmp_ref) %in% lv)) isolate(input$cmp_ref) else lv[1])
     updateSelectInput(session, "cmp_test", choices = lv,
-                      selected = if (isolate(input$cmp_test) %in% lv) isolate(input$cmp_test) else lv[min(2, length(lv))])
+                      selected = if (isTRUE(isolate(input$cmp_test) %in% lv)) isolate(input$cmp_test) else lv[min(2, length(lv))])
+    updateSelectInput(session, "sg_ref", choices = lv, selected = lv[1])
+    updateSelectInput(session, "sg_test", choices = lv, selected = lv[min(2, length(lv))])
   })
 
   output$cmp_design_status <- renderUI({
@@ -38,23 +100,28 @@ server_compare <- function(input, output, session, rv, add_script) {
     if (inherits(d, "error")) return(div(class = "warn-box", conditionMessage(d)))
     tab <- table(d$condition)
     probs <- check_design(d, input$cmp_ref, input$cmp_test)
-    tagList(
-      div(class = if (length(probs)) "warn-box" else "status-box",
-          paste(sprintf("%s: %d サンプル", names(tab), as.integer(tab)), collapse = " / "),
-          if (length(probs)) tagList(br(), paste(probs, collapse = " "))),
-      if (length(probs) && max(tab) == 1)
-        div(class = "step-help", "条件はサンプルごとに「1. 読み込み」で入力できます (例: WT1, WT2 に WT、KO1, KO2 に KO)。")
-    )
+    div(class = if (length(probs)) "warn-box" else "status-box",
+        sprintf("確定済み (サンプルの列: %s)", rv$design_sample_col), br(),
+        paste(sprintf("%s: %d サンプル", names(tab), as.integer(tab)), collapse = " / "),
+        if (length(probs)) tagList(br(), paste(probs, collapse = " ")))
   })
+
+  dsample <- function() rv$design_sample_col
+  need_design <- function() {
+    d <- design()
+    if (inherits(d, "error")) { showNotification(conditionMessage(d), type = "warning", duration = 8); return(FALSE) }
+    TRUE
+  }
 
   # --- pseudo-bulk DE -------------------------------------------------------
   observeEvent(input$cmp_de_run, {
     obj <- rv$obj
     req(obj)
+    if (!need_design()) return()
     withProgress(message = "疑似バルク解析中...", value = 0, {
       tryCatch({
         de <- pseudobulk_de(obj, input$cmp_group, ref = input$cmp_ref, test = input$cmp_test,
-                            sample_col = input$cmp_sample, condition_col = input$cmp_condition,
+                            sample_col = dsample(), condition_col = "condition",
                             method = input$cmp_method, min_cells = input$cmp_min_cells,
                             progress = function(l, inc) incProgress(inc, detail = l))
         rv$de <- de
@@ -65,7 +132,7 @@ server_compare <- function(input, output, session, rv, add_script) {
         updateSelectInput(session, "cmp_de_group", choices = ok, selected = best)
         add_script("条件間の発現差 (疑似バルク)", c(
           sprintf('de <- seuratMilkGUI::pseudobulk_de(obj, group_col = "%s", ref = "%s", test = "%s", sample_col = "%s", condition_col = "%s", method = "%s", min_cells = %d)',
-                  input$cmp_group, input$cmp_ref, input$cmp_test, input$cmp_sample, input$cmp_condition,
+                  input$cmp_group, input$cmp_ref, input$cmp_test, dsample(), "condition",
                   input$cmp_method, as.integer(input$cmp_min_cells)),
           "de$summary"))
         updateTabsetPanel(session, "cmp_view", "de")
@@ -145,12 +212,13 @@ server_compare <- function(input, output, session, rv, add_script) {
   observeEvent(input$cmp_comp_run, {
     obj <- rv$obj
     req(obj)
+    if (!need_design()) return()
     tryCatch({
-      rv$comp <- composition_test(obj, input$cmp_group, input$cmp_sample, input$cmp_condition,
+      rv$comp <- composition_test(obj, input$cmp_group, dsample(), "condition",
                                   conditions = c(input$cmp_ref, input$cmp_test), transform = input$cmp_transform)
       add_script("細胞組成の比較 (propeller)", sprintf(
         'comp <- seuratMilkGUI::composition_test(obj, "%s", "%s", "%s", conditions = c("%s", "%s"), transform = "%s")',
-        input$cmp_group, input$cmp_sample, input$cmp_condition, input$cmp_ref, input$cmp_test, input$cmp_transform))
+        input$cmp_group, dsample(), "condition", input$cmp_ref, input$cmp_test, input$cmp_transform))
       updateTabsetPanel(session, "cmp_view", "comp")
     }, error = notify_error)
   })

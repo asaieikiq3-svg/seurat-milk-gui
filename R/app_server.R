@@ -179,7 +179,7 @@ app_server <- function(input, output, session) {
         rv$annot <- NULL
         rv$celltype <- NULL
         rv$search <- NULL
-        rv$de <- NULL; rv$comp <- NULL; rv$gsea <- NULL
+        rv$de <- NULL; rv$comp <- NULL; rv$gsea <- NULL; rv$design_sample_col <- NULL
         st <- object_status(obj)
         processed <- single_rds && st$has_umap && st$has_clusters
         rv$obj <- if (processed) obj else NULL

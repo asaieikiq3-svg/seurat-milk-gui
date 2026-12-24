@@ -119,11 +119,7 @@ server_scoring <- function(input, output, session, rv, add_script) {
     updateSelectInput(session, "sg_split", choices = c("なし" = "", cols), selected = isolate(input$sg_split))
     sc <- grep("^score_", colnames(obj[[]]), value = TRUE)
     updateSelectInput(session, "sg_show", choices = sc, selected = if (isolate(input$sg_show) %in% sc) isolate(input$sg_show) else sc[1])
-    if ("condition" %in% colnames(obj[[]])) {
-      lv <- sort(unique(as.character(obj$condition)))
-      updateSelectInput(session, "sg_ref", choices = lv, selected = lv[1])
-      updateSelectInput(session, "sg_test", choices = lv, selected = lv[min(2, length(lv))])
-    }
+
   })
 
   observeEvent(input$sg_run, {
@@ -197,7 +193,9 @@ server_scoring <- function(input, output, session, rv, add_script) {
     obj <- rv$obj
     req(obj, input$sg_show)
     tryCatch({
-      rv$score_cmp <- score_compare(obj, input$sg_show, input$sg_group, input$sg_ref, input$sg_test)
+      sc <- rv$design_sample_col
+      if (is.null(sc)) stop("先に「11. 条件間の比較」のステップ1で、サンプルごとの条件を確定してください。")
+      rv$score_cmp <- score_compare(obj, input$sg_show, input$sg_group, input$sg_ref, input$sg_test, sample_col = sc)
       updateSelectInput(session, "sg_plot", selected = "compare")
     }, error = notify_error)
   })

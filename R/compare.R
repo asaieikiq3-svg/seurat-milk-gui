@@ -334,3 +334,60 @@ compare_code <- function(group_col, ref, test, method, min_cells) {
     "de$summary",
     "head(de$results)")
 }
+
+# ---------------------------------------------------------------------------
+# Design editing helpers
+
+# Columns that hold cell labels rather than samples.
+.cell_label_cols <- function(cols) {
+  grepl("type|cluster|annot|predicted|subcluster|milk|singler|score_|_res\\.|ident$|^seurat|phase|label", cols, ignore.case = TRUE) &
+    !cols %in% c("orig.ident")
+}
+
+#' Metadata columns that can identify samples (2-200 values, not cell labels),
+#' best candidates first.
+sample_column_candidates <- function(obj) {
+  m <- obj[[]]
+  cols <- names(m)[vapply(m, function(x) {
+    (is.character(x) || is.factor(x)) && length(unique(x)) >= 2 && length(unique(x)) <= 200
+  }, logical(1))]
+  cols <- cols[!.cell_label_cols(cols)]
+  pref <- c("sample", "orig.ident", "batch", "input_file")
+  c(intersect(pref, cols), setdiff(cols, pref))
+}
+
+#' One row per sample with its cell count and the condition taken from
+#' `condition_col` when that column has a single value per sample.
+sample_condition_guess <- function(obj, sample_col, condition_col = NULL) {
+  s <- as.character(obj[[sample_col, drop = TRUE]])
+  out <- data.frame(sample = sort(unique(s)), stringsAsFactors = FALSE)
+  out$cells <- as.integer(table(s)[out$sample])
+  out$condition <- ""
+  out$n_values <- 1L
+  if (!is.null(condition_col) && nzchar(condition_col) && condition_col %in% colnames(obj[[]])) {
+    cnd <- as.character(obj[[condition_col, drop = TRUE]])
+    per <- tapply(cnd, s, function(x) unique(x[!is.na(x)]))
+    out$n_values <- vapply(per[out$sample], length, integer(1))
+    out$condition <- vapply(per[out$sample], function(x) if (length(x) == 1) x else "", character(1))
+  }
+  out
+}
+
+#' Set `condition` per sample (named character: sample -> condition).
+set_conditions <- function(obj, sample_col, conditions, column = "condition") {
+  s <- as.character(obj[[sample_col, drop = TRUE]])
+  miss <- setdiff(unique(s), names(conditions))
+  if (length(miss)) stop(sprintf("条件が入力されていないサンプルがあります: %s", paste(miss, collapse = ", ")))
+  empty <- names(conditions)[!nzchar(trimws(conditions))]
+  if (length(empty)) stop(sprintf("条件が空のサンプルがあります: %s", paste(empty, collapse = ", ")))
+  obj[[column]] <- unname(trimws(conditions)[s])
+  obj
+}
+
+#' Order condition levels with control-like names (WT, control, PBS, ...) first.
+order_conditions <- function(x) {
+  x <- sort(unique(x))
+  ctrl <- grepl("^(wt|wild.?type|ctrl|control|cont|con|pbs|vehicle|veh|naive|mock|sham|untreated|baseline|day.?0|d0)$",
+                x, ignore.case = TRUE)
+  c(x[ctrl], x[!ctrl])
+}

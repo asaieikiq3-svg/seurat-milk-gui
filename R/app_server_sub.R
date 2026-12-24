@@ -258,7 +258,7 @@ server_cellchat <- function(input, output, session, rv, add_script) {
   observeEvent(list(rv$obj, input$ccc_condition), {
     obj <- rv$obj
     req(obj, input$ccc_condition %in% colnames(obj[[]]))
-    lv <- sort(unique(as.character(obj[[input$ccc_condition, drop = TRUE]])))
+    lv <- order_conditions(as.character(obj[[input$ccc_condition, drop = TRUE]]))
     updateSelectInput(session, "ccc_ref", choices = lv, selected = lv[1])
     updateSelectInput(session, "ccc_test", choices = lv, selected = lv[min(2, length(lv))])
   })

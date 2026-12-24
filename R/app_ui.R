@@ -9,7 +9,7 @@ app_ui <- function() {
     .focus-banner { background: #fff3cd; border-bottom: 1px solid #e0c060; padding: 6px 16px; margin: -20px 0 12px 0; }
   "
   navbarPage(
-    title = "Seurat × MILK GUI v0.8.1",
+    title = "Seurat × MILK GUI v0.8.2",
     id = "main_tabs",
     header = tagList(tags$head(tags$style(HTML(css))), uiOutput("focus_banner")),
 
@@ -473,12 +473,18 @@ app_ui <- function() {
         sidebarPanel(
           width = 3,
           div(class = "step-help", "WTとKOのような条件の違いを、サンプル (個体) を反復として統計的に比べます。各条件に2サンプル以上が必要です。"),
-          selectInput("cmp_sample", "サンプルの列", choices = "sample"),
-          selectInput("cmp_condition", "条件の列", choices = "condition"),
+          strong("ステップ1: サンプルと条件"),
+          selectInput("cmp_sample", "サンプル (個体) を表す列", choices = "sample"),
+          div(class = "step-help", "細胞型やクラスタの列は候補から除いています。1行 = 1個体 (マウス) になる列を選んでください。"),
+          uiOutput("cmp_design_editor"),
+          selectInput("cmp_condition", "条件を読み込む列 (任意)", choices = c("なし" = "")),
+          actionButton("cmp_design_apply", "この条件で確定", class = "btn-success"),
+          uiOutput("cmp_design_status"),
+          hr(),
+          strong("ステップ2: 比較の設定"),
           fluidRow(column(6, selectInput("cmp_ref", "基準 (対照)", choices = NULL)),
                    column(6, selectInput("cmp_test", "比較する条件", choices = NULL))),
           selectInput("cmp_group", "細胞型の列 (ごとに比較)", choices = "seurat_clusters"),
-          uiOutput("cmp_design_status"),
           hr(),
           strong("発現差 (疑似バルク)"),
           selectInput("cmp_method", "検定法", de_methods),
