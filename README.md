@@ -195,6 +195,7 @@ SingleRの参照データに「自分の参照データ (Seurat .rds)」を選�
 | 条件間の比較 | edgeR / limma / DESeq2 / speckle / fgsea | Chen 2016; Law 2014; Love 2014; Phipson 2022; Korotkevich 2021 | `BiocManager::install(c("edgeR", "limma", "DESeq2", "speckle", "fgsea"))` |
 | 細胞間相互作用 | [CellChat v2](https://github.com/jinworks/CellChat) | Jin et al., *Nat Commun* 2021; *Nat Protoc* 2024 | `BiocManager::install(c("BiocNeighbors", "ComplexHeatmap"))` → `remotes::install_github("jinworks/CellChat")` |
 
+- harmony 2.0 で `HarmonyMatrix()` が削除されたため、CHOIR 0.3.0 はバッチ補正付きで実行すると「'HarmonyMatrix' is not an exported object」で止まります(CHOIR issue #49)。アプリは CHOIR を実行する前に、CHOIR 内のこの呼び出しを `RunHarmony()` に置き換えて回避します(パッケージのファイルは変更しません)。
 - WindowsではCHOIRの並列計算が使えないため(CHOIRが内部で `parallel::mclapply` を使うため)、並列数は自動で1になります。
 - CellChatは `presto` があると速くなります(`remotes::install_github("immunogenomics/presto")`)。なくても動きます。
 - SingleRの参照データ(ImmGen)は、初回の実行時にインターネットからダウンロードされます。

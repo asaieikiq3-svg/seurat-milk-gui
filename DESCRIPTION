@@ -1,7 +1,7 @@
 Package: seuratMilkGUI
 Type: Package
 Title: Interactive GUI for Seurat and MILK Single-Cell Analysis
-Version: 0.8.0
+Version: 0.8.1
 Authors@R: person("asaieikiq3-svg", role = c("aut", "cre"), email = "noreply@example.com")
 Description: A Shiny application that wraps Seurat so that quality control,
     clustering, feature plots and marker exploration can be done without

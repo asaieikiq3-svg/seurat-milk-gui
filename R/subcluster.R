@@ -88,6 +88,7 @@ run_choir <- function(obj, alpha = 0.05, n_cores = 1, batch = NULL) {
   # CHOIR parallelises with parallel::mclapply, which cannot fork on Windows
   # (mc.cores > 1 is an error there).
   n_cores <- effective_cores(n_cores)
+  if (!is.null(batch) && requireNamespace("harmony", quietly = TRUE)) patch_harmony_calls()
   bc <- if (is.null(batch)) list(batch_correction_method = "none") else
     list(batch_correction_method = "Harmony", batch_labels = batch)
   # CHOIR builds its own reductions; it expects log-normalised data, which
@@ -121,4 +122,53 @@ subcluster_code <- function(group_by, groups, method, nfeatures, dims, resolutio
 effective_cores <- function(n_cores, os = .Platform$OS.type) {
   n_cores <- max(1L, as.integer(n_cores))
   if (identical(os, "windows")) 1L else n_cores
+}
+
+# --- harmony 2 compatibility for CHOIR ----------------------------------------
+# harmony 2.0 removed HarmonyMatrix(); CHOIR 0.3.0 still calls
+# harmony::HarmonyMatrix() for batch correction (CHOIR issue #49). Before
+# running CHOIR, calls to it inside CHOIR's functions are redirected to this
+# forwarder, which calls RunHarmony() with the renamed arguments and returns
+# the corrected matrix as HarmonyMatrix() did.
+harmony_matrix_compat <- function(data_mat, meta_data, vars_use, ...) {
+  args <- list(...)
+  rename <- c(max.iter.harmony = "max_iter", plot_convergence = "plot_convergence")
+  for (old in names(rename)) if (old %in% names(args)) {
+    args[[rename[[old]]]] <- args[[old]]; if (old != rename[[old]]) args[[old]] <- NULL
+  }
+  # arguments that no longer exist in harmony 2
+  args[c("do_pca", "npcs", "tau", "block.size", "max.iter.cluster", "epsilon.cluster",
+         "epsilon.harmony", "reference_values", "cluster_prior")] <- NULL
+  args$return_object <- NULL
+  f <- utils::getS3method("RunHarmony", "default", envir = asNamespace("harmony"))
+  args <- args[names(args) %in% names(formals(f))]
+  do.call(f, c(list(data_mat = data_mat, meta_data = meta_data, vars_use = vars_use), args))
+}
+
+# Replace harmony::HarmonyMatrix inside an expression / function body.
+.replace_harmony_matrix <- function(e) {
+  if (is.call(e)) {
+    if (identical(e, quote(harmony::HarmonyMatrix))) return(quote(seuratMilkGUI:::harmony_matrix_compat))
+    for (i in seq_along(e)) if (!is.null(e[[i]])) e[[i]] <- .replace_harmony_matrix(e[[i]])
+  }
+  e
+}
+
+#' Patch every function in `ns` that calls harmony::HarmonyMatrix.
+#' @return names of the patched functions (invisibly).
+patch_harmony_calls <- function(ns = asNamespace("CHOIR")) {
+  if ("HarmonyMatrix" %in% getNamespaceExports("harmony")) return(invisible(character(0)))
+  patched <- character(0)
+  for (nm in ls(ns, all.names = TRUE)) {
+    f <- get(nm, envir = ns)
+    if (!is.function(f) || is.primitive(f)) next
+    if (!any(grepl("HarmonyMatrix", deparse(body(f)), fixed = TRUE))) next
+    body(f) <- .replace_harmony_matrix(body(f))
+    locked <- bindingIsLocked(nm, ns)
+    if (locked) unlockBinding(nm, ns)
+    assign(nm, f, envir = ns)
+    if (locked) lockBinding(nm, ns)
+    patched <- c(patched, nm)
+  }
+  invisible(patched)
 }

@@ -61,3 +61,23 @@ test_that("CHOIR uses one core on Windows", {
   expect_equal(effective_cores(8, "unix"), 8L)
   expect_equal(effective_cores(0, "unix"), 1L)
 })
+
+test_that("HarmonyMatrix calls are redirected to RunHarmony (harmony 2)", {
+  skip_if_not_installed("harmony")
+  skip_if("HarmonyMatrix" %in% getNamespaceExports("harmony"), "old harmony still has HarmonyMatrix")
+  set.seed(1)
+  X <- matrix(stats::rnorm(200 * 8), 200, dimnames = list(paste0("c", 1:200), NULL)); X[1:100, ] <- X[1:100, ] + 3
+  md <- data.frame(b = rep(c("A", "B"), each = 100))
+  # same call shape as CHOIR, including a legacy argument
+  Z <- harmony_matrix_compat(data_mat = X, meta_data = md, vars_use = "b", verbose = FALSE, max.iter.harmony = 5, do_pca = FALSE)
+  expect_equal(dim(Z), dim(X))
+  expect_lt(abs(mean(Z[1:100, 1]) - mean(Z[101:200, 1])), abs(mean(X[1:100, 1]) - mean(X[101:200, 1])))
+  # patching a locked environment, as for an installed package namespace
+  ns <- new.env()
+  assign("runDR", function(x, md) do.call(harmony::HarmonyMatrix, list(data_mat = x, meta_data = md, vars_use = "b", verbose = FALSE)), envir = ns)
+  assign("other", function() 1, envir = ns)
+  lockEnvironment(ns, bindings = TRUE)
+  expect_equal(patch_harmony_calls(ns), "runDR")
+  expect_equal(dim(get("runDR", ns)(X, md)), dim(X))
+  expect_true(bindingIsLocked("runDR", ns))
+})
