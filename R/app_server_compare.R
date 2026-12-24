@@ -126,7 +126,7 @@ server_compare <- function(input, output, session, rv, add_script) {
                             progress = function(l, inc) incProgress(inc, detail = l))
         rv$de <- de
         rv$gsea <- NULL
-        ok <- de$summary$group[de$summary$status == "OK"]
+        ok <- de$summary$group[startsWith(de$summary$status, "OK")]
         if (!length(ok)) showNotification("検定できた細胞型がありませんでした。表の理由を確認してください。", type = "warning", duration = 10)
         best <- if (length(ok)) ok[which.max(de$summary$n_up[de$summary$group %in% ok] + de$summary$n_down[de$summary$group %in% ok])] else NULL
         updateSelectInput(session, "cmp_de_group", choices = ok, selected = best)
@@ -161,7 +161,7 @@ server_compare <- function(input, output, session, rv, add_script) {
   observeEvent(input$cmp_de_summary_rows_selected, {
     de <- rv$de
     g <- de$summary$group[input$cmp_de_summary_rows_selected]
-    if (length(g) && de$summary$status[de$summary$group == g] == "OK") updateSelectInput(session, "cmp_de_group", selected = g)
+    if (length(g) && startsWith(de$summary$status[de$summary$group == g], "OK")) updateSelectInput(session, "cmp_de_group", selected = g)
   })
 
   de_group_table <- reactive({

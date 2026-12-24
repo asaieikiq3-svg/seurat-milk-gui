@@ -79,11 +79,24 @@ de_install_hint <- function(method) {
     keep <- rowSums(DESeq2::counts(dds) >= 10) >= min(table(cond))
     dds <- dds[keep, ]
     # LRT, as in the pseudo-bulk benchmark of Squair et al. 2021
-    dds <- suppressMessages(DESeq2::DESeq(dds, test = "LRT", reduced = ~ 1, quiet = TRUE))
+    note <- ""
+    dds <- tryCatch(suppressMessages(DESeq2::DESeq(dds, test = "LRT", reduced = ~ 1, quiet = TRUE)),
+      error = function(e) {
+        if (!grepl("dispersion estimates are within 2 orders", conditionMessage(e))) stop(e)
+        # Too little variation between samples to fit the dispersion trend:
+        # use the gene-wise estimates, as recommended by DESeq2.
+        note <<- "遺伝子ごとの分散推定値を使用 (DESeq2の推奨する代替法)"
+        d <- suppressMessages(DESeq2::estimateSizeFactors(dds))
+        d <- suppressMessages(DESeq2::estimateDispersionsGeneEst(d))
+        DESeq2::dispersions(d) <- S4Vectors::mcols(d)$dispGeneEst
+        suppressMessages(DESeq2::nbinomLRT(d, reduced = ~ 1, quiet = TRUE))
+      })
     r <- as.data.frame(DESeq2::results(dds, contrast = c("condition", levels(cond)[2], levels(cond)[1])))
-    data.frame(gene = rownames(r), log2FC = r$log2FoldChange, mean_expr = log2(r$baseMean + 1),
-               stat = sign(r$log2FoldChange) * sqrt(pmax(r$stat, 0)), pvalue = r$pvalue, padj = r$padj,
-               stringsAsFactors = FALSE)
+    out <- data.frame(gene = rownames(r), log2FC = r$log2FoldChange, mean_expr = log2(r$baseMean + 1),
+                      stat = sign(r$log2FoldChange) * sqrt(pmax(r$stat, 0)), pvalue = r$pvalue, padj = r$padj,
+                      stringsAsFactors = FALSE)
+    attr(out, "note") <- note
+    out
   } else if (method == "limma") {
     y <- edgeR::DGEList(counts, group = cond)
     keep <- edgeR::filterByExpr(y, group = cond)
@@ -148,7 +161,8 @@ pseudobulk_de <- function(obj, group_col, ref, test, sample_col = "sample", cond
         res[[gr]] <- r
         row$n_up <- sum(r$padj < 0.05 & r$log2FC > 0, na.rm = TRUE)
         row$n_down <- sum(r$padj < 0.05 & r$log2FC < 0, na.rm = TRUE)
-        row$status <- "OK"
+        nt <- attr(r, "note")
+        row$status <- if (is.null(nt) || !nzchar(nt)) "OK" else paste0("OK (", nt, ")")
         lib <- colSums(m)
         lcpm[[gr]] <- log2(t(t(m) / lib) * 1e6 + 1)
       }
@@ -175,7 +189,7 @@ de_volcano <- function(de, group, fc_cut = 0.5, p_cut = 0.05, label_n = 15) {
 
 #' Number of DE genes per group.
 de_summary_plot <- function(de) {
-  s <- de$summary[de$summary$status == "OK", , drop = FALSE]
+  s <- de$summary[startsWith(de$summary$status, "OK"), , drop = FALSE]
   if (!nrow(s)) stop("検定できたグループがありません。")
   df <- rbind(data.frame(group = s$group, dir = "up", n = s$n_up),
               data.frame(group = s$group, dir = "down", n = -s$n_down))

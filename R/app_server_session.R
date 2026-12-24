@@ -72,7 +72,7 @@ server_session <- function(input, output, session, rv) {
     }
     de <- st$de
     if (!is.null(de)) {
-      ok <- de$summary$group[de$summary$status == "OK"]
+      ok <- de$summary$group[startsWith(de$summary$status, "OK")]
       updateSelectInput(session, "cmp_de_group", choices = ok, selected = ok[1])
     }
     if (!is.null(st$score_used)) {

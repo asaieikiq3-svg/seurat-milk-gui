@@ -86,3 +86,20 @@ test_that("control-like conditions come first", {
   expect_equal(order_conditions(c("LPS", "PBS")), c("PBS", "LPS"))
   expect_equal(order_conditions(c("B", "A")), c("A", "B"))
 })
+
+test_that("DESeq2 falls back to gene-wise dispersions when the trend cannot be fitted", {
+  skip_if_not(de_available("DESeq2"))
+  o <- make_design_obj()
+  set.seed(3)
+  base <- stats::rpois(400, 30) + 1
+  m <- matrix(base, 400, ncol(o), dimnames = list(rownames(o), colnames(o)))
+  ko <- o$condition == "KO" & o$cell_type == "A"
+  m[1:20, ko] <- m[1:20, ko] * 3
+  m <- m + matrix(stats::rbinom(length(m), 1, 0.02), nrow(m))       # almost no between-sample variation
+  o2 <- Seurat::CreateSeuratObject(methods::as(m, "CsparseMatrix"), meta.data = o[[]][, c("sample", "condition", "cell_type")])
+  de <- suppressMessages(pseudobulk_de(o2, "cell_type", ref = "WT", test = "KO", method = "DESeq2"))
+  expect_true(all(startsWith(de$summary$status, "OK (遺伝子ごと")))
+  a <- de$results[de$results$group == "A" & de$results$padj < 0.05, ]
+  expect_true(all(paste0("G", 1:20) %in% a$gene))
+  expect_silent(ggplot2::ggplot_build(de_summary_plot(de)))
+})
